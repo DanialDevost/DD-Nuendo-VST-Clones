@@ -14,7 +14,7 @@ struct Bitmap {
  Pixel* row(int y)const noexcept{return data+std::ptrdiff_t(flipped?height-1-y:y)*stride;}
  void put(int x,int y,Pixel c)const noexcept{if(x>=0&&x<width&&y>=0&&y<height)row(y)[x]=c;}
 };
-struct Snapshot {std::array<ceq::Coeff,6> coeffs{};std::array<ceq::Band,4> bands{};double sr=48000.;bool enabled=true;bool preFiltersActive=false;};
+struct Snapshot {std::array<ceq::Coeff,6> coeffs{};std::array<ceq::Coeff,6> extraPre{};std::array<ceq::Band,4> bands{};double sr=48000.;bool enabled=true;bool preFiltersActive=false;};
 struct Plot {int left,top,right,bottom;};
 inline Plot plot(int w,int h)noexcept{int m=std::min(3,std::min(w,h)/10);return {m,m,w-1-m,h-1-m};}
 inline int fx(double hz,Plot r)noexcept{return r.left+int(std::lround((r.right-r.left)*ceq::hzToX(hz)));}
@@ -39,6 +39,7 @@ inline bool paint(Bitmap b,const Snapshot& s)noexcept{
  for(int x=r.left;x<=r.right;++x){
   double hz=ceq::xToHz(double(x-r.left)/(r.right-r.left)),db=0;
   for(auto c:s.coeffs)db+=ceq::response(c,hz,std::max(1000.,s.sr));
+  for(auto c:s.extraPre)db+=ceq::response(c,hz,std::max(1000.,s.sr));
   int y=gy(std::isfinite(db)?db:0.,r);
   for(int yy=std::min(y,z);yy<=std::max(y,z);++yy)b.put(x,yy,fill);
   last=y;
@@ -46,6 +47,7 @@ inline bool paint(Bitmap b,const Snapshot& s)noexcept{
  for(int x=r.left;x<=r.right;++x){
   double hz=ceq::xToHz(double(x-r.left)/(r.right-r.left)),db=0;
   for(auto c:s.coeffs)db+=ceq::response(c,hz,std::max(1000.,s.sr));
+  for(auto c:s.extraPre)db+=ceq::response(c,hz,std::max(1000.,s.sr));
   int y=gy(std::isfinite(db)?db:0.,r);
   if(x==r.left)b.put(x,y,curve);else line(b,x-1,last,x,y,curve);last=y;
  }
