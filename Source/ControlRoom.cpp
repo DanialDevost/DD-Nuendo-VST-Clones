@@ -249,6 +249,7 @@ class Panel final:public Component,private Timer {
  static constexpr int x0=72,y0=185,cell=29;
  const Colour bg{52,57,63},text{205,214,222},dark{27,32,36};
  void timerCallback()override{
+  if(!isShowing())return;
   const bool live=p.armed.load();
   arm.setButtonText(live?"MUTE OUTPUTS":"ENABLE OUTPUTS");
   arm.setColour(TextButton::buttonColourId,live?Colour(137,54,48):Colour(54,94,72));
@@ -335,8 +336,8 @@ public:
 
 class Mixer final:public Component,private Timer {
  ControlRoom& p;
- std::array<TextButton,8> headers;
- std::array<bool,8> expanded{{true,true,true,true,false,true,true,true}};
+ std::array<TextButton,9> headers;
+ std::array<bool,9> expanded{{false,true,false,false,false,false,true,true,true}};
  ComboBox ext,phoneSrc,cueSrc1,cueSrc2;
  std::array<TextButton,7> mix;
  std::array<TextButton,4> mons;
@@ -356,6 +357,7 @@ class Mixer final:public Component,private Timer {
   cb.setSelectedId(value+2,dontSendNotification);
  }
  void timerCallback()override{
+  if(!isShowing())return;
   const auto m=p.mainSource.load(),mon=p.monitor.load();
   arm.setButtonText(p.armed.load()?"MUTE ALL OUTPUTS":"ENABLE OUTPUTS");
   state(arm,p.armed.load(),Colour(150,66,57));
@@ -363,6 +365,7 @@ class Mixer final:public Component,private Timer {
   if(m>=7)ext.setSelectedId(m-6,dontSendNotification);else ext.setSelectedId(0,dontSendNotification);
   for(int i=0;i<4;++i){state(mons[i],mon==i,blue);state(mute[i],p.muted[i].load(),Colour(149,64,58));if(!level[i].isMouseButtonDown())level[i].setValue(p.levels[i].load(),dontSendNotification);}
   for(int i=0;i<3;++i)state(tb[i],p.tbTo[i].load(),Colour(87,128,66));
+  phoneSrc.setSelectedId(p.source[0].load()+2,dontSendNotification);cueSrc1.setSelectedId(p.source[1].load()+2,dontSendNotification);cueSrc2.setSelectedId(p.source[2].load()+2,dontSendNotification);
   state(dim,p.dim.load(),blue);state(ref,p.reference.load(),blue);state(talk,p.talk.load(),Colour(87,128,66));
   const auto& layout=cr::layouts[cr::monitorFormats[mon]];
   for(int i=0;i<12;++i){speakers[i].setEnabled(i<layout.n);speakers[i].setButtonText(i<layout.n?cr::roleNames[layout.role[i]]:"");state(speakers[i],p.speakerSolo.load()==i,blue);}
@@ -372,8 +375,8 @@ class Mixer final:public Component,private Timer {
  void place(Component& c,Rectangle<int> b,bool visible){c.setVisible(visible);if(visible)c.setBounds(b);}
 public:
  explicit Mixer(ControlRoom& owner):p(owner){
-  const char* titles[]={"External","Monitor Sources","Cue 1","Cue 2","Channels","Downmix Presets / Auto","Monitors","Phones / Main"};
-  for(int i=0;i<8;++i)button(headers[i],titles[i],[this,i]{expanded[i]=!expanded[i];resized();});
+  const char* titles[]={"External","Monitor Sources","Cue 1","Cue 2","Channels","Downmix","Monitors","Phones","Main"};
+  for(int i=0;i<9;++i)button(headers[i],titles[i],[this,i]{expanded[i]=!expanded[i];resized();});
   button(arm,"ENABLE OUTPUTS",[this]{p.armed.store(!p.armed.load());});
   ext.addItem("External 7.1",1);ext.addItem("External Stereo",2);ext.setTextWhenNothingSelected("Select external source");ext.onChange=[this]{if(ext.getSelectedId()>0)p.mainSource.store(ext.getSelectedId()+6);};addAndMakeVisible(ext);
   for(int i=0;i<7;++i)button(mix[i],p.sourceName(i),[this,i]{p.mainSource.store(i);});
@@ -418,13 +421,13 @@ public:
   }
   header(4,"Channels");
   for(int i=0;i<12;++i)place(speakers[i],{8+(i%6)*(w/6),y+(i/6)*23,w/6-3,21},expanded[4]);place(all,{8,y+46,w-4,22},expanded[4]);if(expanded[4])y+=72;
-  header(5,"Downmix Presets / Auto");place(downmix,{8,y,w-4,22},expanded[5]);if(expanded[5])y+=26;
+  header(5,"Downmix (Auto)");place(downmix,{8,y,w-4,22},expanded[5]);if(expanded[5])y+=26;
   header(6,"Monitors");for(int i=0;i<4;++i)place(mons[i],{8+i*w/4,y,w/4-3,23},expanded[6]);if(expanded[6])y+=28;
-  header(7,"Phones / Main");bool v=expanded[7];
+  header(7,"Phones");bool v=expanded[7];
   place(phoneSrc,{8,y,w-4,24},v);place(level[1],{w/2-40,y+28,105,84},v);place(mute[1],{8,y+47,64,24},v);place(tb[0],{8,y+76,64,24},v);
   if(v)meterAreas[1]={w-43,y+32,48,75};
   y+=v?118:0;
-  if(v){headers[7].setTooltip("Phones above; Main below");}
+  header(8,"Main");v=expanded[8];
   place(level[0],{w/2-44,y+21,115,96},v);place(dim,{8,y+25,62,24},v);place(ref,{8,y+52,62,24},v);place(mute[0],{8,y+79,62,24},v);place(talk,{8,y+121,w-4,24},v);
   if(v){meterAreas[0]={w-92,y+22,96,90};y+=150;}
   if(getHeight()!=y+4)setSize(getWidth(),y+4);
@@ -444,11 +447,7 @@ public:
     if(k<2)g.fillRect(b.removeFromBottom(roundToInt(b.getHeight()*f)));else g.fillRect(b.removeFromLeft(roundToInt(b.getWidth()*f)));
    }
   }
-  if(expanded[7]){
-   g.setColour(Colour(205,214,222));g.setFont(11.f);
-   g.drawText("PHONES",82,level[1].getY(),68,16,Justification::centredLeft);
-   g.drawText("MAIN",82,level[0].getY()-18,100,16,Justification::centredLeft);
-  }
+  
  }
 };
 
@@ -489,6 +488,7 @@ class RoomEditor final:public AudioProcessorEditor {
  TextButton main{"Main"},config{"Setup"},diag{"Diagnostics"};
  int page=0;
  void show(int v){
+  p.talk.store(false);
   if((page==2)!=(v==2))p.setDiagnostic(v==2);
   page=v;
   main.setToggleState(v==0,dontSendNotification);config.setToggleState(v==1,dontSendNotification);diag.setToggleState(v==2,dontSendNotification);
@@ -503,7 +503,7 @@ public:
   main.onClick=[this]{show(0);};config.onClick=[this]{show(1);};diag.onClick=[this]{show(2);};
   show(p.diagnostic.load()?2:0);
  }
- ~RoomEditor()override{scroll.setViewedComponent(nullptr,false);}
+ ~RoomEditor()override{p.talk.store(false);if(page==2)p.setDiagnostic(false);scroll.setViewedComponent(nullptr,false);}
  void resized()override{
   const int w=getWidth();
   main.setBounds(4,4,w/3-5,24);config.setBounds(w/3+2,4,w/3-5,24);diag.setBounds(w*2/3+2,4,w/3-5,24);
