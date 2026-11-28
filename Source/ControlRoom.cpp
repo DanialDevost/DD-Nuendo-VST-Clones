@@ -267,7 +267,7 @@ class Panel final:public Component,private Timer {
 public:
  explicit Panel(ControlRoom& owner):p(owner){
   for(int k=0;k<banks;++k){
-   const auto label=String(k*width+1)+"–"+String((k+1)*width);
+   const auto label=String(k*width+1)+"-"+String((k+1)*width);
    inBank.addItem("Inputs "+label,k+1);outBank.addItem("Outputs "+label,k+1);
   }
   inBank.setSelectedId(1);outBank.setSelectedId(1);
@@ -291,7 +291,7 @@ public:
  }
  void paint(Graphics& g)override{
   g.fillAll(bg);g.setColour(text);g.setFont(17.f);
-  g.drawText("CONTROL ROOM  /  128 × 128 DIAGNOSTIC",12,5,676,24,Justification::centredLeft);
+  g.drawText("CONTROL ROOM  /  128 x 128 DIAGNOSTIC",12,5,676,24,Justification::centredLeft);
   g.setFont(12.f);
   g.drawText("Host active: "+String(p.inCount.load())+" inputs / "+String(p.outCount.load())+" outputs   |   -12 dBFS sample guard",12,68,676,20,Justification::centredLeft);
   g.drawText("IN",12,92,26,20,Justification::centredLeft);
@@ -325,7 +325,7 @@ public:
   g.drawFittedText("Columns = inputs, rows = outputs. Click to patch. Gray = host bus inactive. Patch 1:1 and Clear both mute outputs.",550,185,140,170,Justification::topLeft,8);
   g.setColour(Colour(231,174,110));
   g.drawFittedText("TEST ONLY: mute physical monitors before changing pins or bypassing Monitoring FX. Host bypass may pass raw signals.",550,375,140,210,Justification::topLeft,9);
-  g.setColour(text);g.drawText("Native REAPER routing • zero added latency • output enable is never saved",12,658,676,24,Justification::centredLeft);
+  g.setColour(text);g.drawText("Native REAPER routing | zero added latency | output enable is never saved",12,658,676,24,Justification::centredLeft);
  }
  void mouseDown(const MouseEvent& e)override{
   const int x=e.x-x0,y=e.y-y0;
@@ -369,7 +369,7 @@ class Mixer final:public Component,private Timer {
   state(dim,p.dim.load(),blue);state(ref,p.reference.load(),blue);state(talk,p.talk.load(),Colour(87,128,66));
   const auto& layout=cr::layouts[cr::monitorFormats[mon]];
   for(int i=0;i<12;++i){speakers[i].setEnabled(i<layout.n);speakers[i].setButtonText(i<layout.n?cr::roleNames[layout.role[i]]:"");state(speakers[i],p.speakerSolo.load()==i,blue);}
-  downmix.setText(String(cr::formatNames[p.format(m)])+"  →  "+cr::formatNames[cr::monitorFormats[mon]],dontSendNotification);
+  downmix.setText(String(cr::formatNames[p.format(m)])+"  ->  "+cr::formatNames[cr::monitorFormats[mon]],dontSendNotification);
   repaint();
  }
  void place(Component& c,Rectangle<int> b,bool visible){c.setVisible(visible);if(visible)c.setBounds(b);}
@@ -410,7 +410,7 @@ public:
   const int w=getWidth()-12;int y=5;
   arm.setBounds(6,y,w,24);y+=29;
   meterAreas={};
-  auto header=[&](int i,const String& label){headers[i].setButtonText(String(expanded[i]?"▼  ":"▶  ")+label);headers[i].setBounds(6,y,w,23);y+=25;};
+  auto header=[&](int i,const String& label){headers[i].setButtonText(String::charToString(expanded[i]?0x25BC:0x25B6)+"  "+label);headers[i].setBounds(6,y,w,23);y+=25;};
   header(0,"External");place(ext,{8,y,w-4,24},expanded[0]);if(expanded[0])y+=28;
   header(1,"Monitor Sources");
   for(int i=0;i<7;++i)place(mix[i],{8+(i%4)*(w/4),y+(i/4)*25,w/4-3,23},expanded[1]);if(expanded[1])y+=52;
@@ -475,7 +475,7 @@ public:
   g.drawText("Source name / speaker format",8,4,getWidth()-16,22,Justification::centredLeft);
   const char* labels[]={"Reference","Dim amount","Talkback"};
   for(int i=0;i<3;++i)g.drawText(labels[i],8,290+i*37,82,28,Justification::centredLeft);
-  g.drawFittedText("Fixed pins: Mix 1–7 = 1–112; external 7.1 = 113–120; stereo = 121–122; cues = 123–126; talkback = 127. Outputs: A 1–12, B 13–20, C 21–22, D 23–24, phones 25–26, cues 27–30. Speaker order is L R C LFE Ls Rs Lrs Rrs, then height channels (9.1.6 adds wides before heights). Verify with Diagnostics. Format changes mute all outputs. Test guard: -12 dBFS sample peak.",8,410,getWidth()-16,210,Justification::topLeft,15);
+  g.drawFittedText("Fixed pins: Mix 1-7 = 1-112; external 7.1 = 113-120; stereo = 121-122; cues = 123-126; talkback = 127. Outputs: A 1-12, B 13-20, C 21-22, D 23-24, phones 25-26, cues 27-30. Speaker order is L R C LFE Ls Rs Lrs Rrs, then height channels (9.1.6 adds wides before heights). Verify with Diagnostics. Format changes mute all outputs. Test guard: -12 dBFS sample peak.",8,410,getWidth()-16,210,Justification::topLeft,15);
  }
 };
 
