@@ -29,6 +29,7 @@ struct Layout{
  int pageAt(int x,int y)const{for(int i=0;i<6;++i)if(tab(i).contains(x,y))return pages[i];return -2;}
  Rect graph()const{return {0,0,w,graphH};}
  Rect detailTitle()const{return {0,header,w,detailHead};}
+ Rect sidechainButton()const{int sw=std::min(22,std::max(0,w-lampWidth(w)-4));return {w-sw,header,sw,detailHead};}
  Rect row(int i)const{int y=top+(h-top)*i/count,y2=top+(h-top)*(i+1)/count;return {0,y,w,y2-y};}
  int slot(int x,int y)const{for(int i=0;i<count;++i)if(row(i).contains(x,y))return i;return -1;}
  static int lampWidth(int w){return std::min(13,std::max(5,w/5));}
@@ -36,7 +37,7 @@ struct Layout{
 };
 struct Parameter{const char* label="";const char* unit="";float value=0,normal=0;bool integer=false;};
 struct Module{const char* name="";Pixel colour=0xff808080;bool enabled=false;float gr=0;int count=0;std::array<Parameter,6> params{};};
-struct Snapshot{ddstrip::Order order=ddstrip::defaultOrder;std::array<Module,ddstrip::Count> modules{};ceq_embed::Snapshot eq{};int page=ddstrip::Comp;int dragging=-1;};
+struct Snapshot{ddstrip::Order order=ddstrip::defaultOrder;std::array<Module,ddstrip::Count> modules{};ceq_embed::Snapshot eq{};int page=ddstrip::Comp;int dragging=-1;bool compExternal=false;};
 inline Pixel shade(Pixel c,float t){return rgba(int(((c>>16)&255)*t),int(((c>>8)&255)*t),int((c&255)*t));}
 inline void fill(Bitmap b,Rect r,Pixel c){int x0=std::max(0,r.x),x1=std::min(b.width,r.x+r.w),y0=std::max(0,r.y),y1=std::min(b.height,r.y+r.h);if(x1<=x0||y1<=y0)return;for(int y=y0;y<y1;++y)std::fill_n(b.row(y)+x0,x1-x0,c);}
 inline void frame(Bitmap b,Rect r,Pixel c){if(r.w<1||r.h<1)return;line(b,r.x,r.y,r.x+r.w-1,r.y,c);line(b,r.x,r.y+r.h-1,r.x+r.w-1,r.y+r.h-1,c);line(b,r.x,r.y,r.x,r.y+r.h-1,c);line(b,r.x+r.w-1,r.y,r.x+r.w-1,r.y+r.h-1,c);}
@@ -88,9 +89,11 @@ inline bool paint(Bitmap b,const Snapshot& s){
   const auto& m=s.modules[page];fill(b,title,shade(m.colour,.29f));frame(b,title,edge);
   int lamp=Layout::lampWidth(b.width);power(b,{0,title.y,lamp,title.h},m.enabled,m.colour);
   char gr[24]{};std::snprintf(gr,sizeof(gr),"GR %.1f",double(m.gr));bool showGR=page!=ddstrip::Sat;
-  if(showGR&&b.width>=62){int split=b.width/2;text(b,{lamp,title.y,std::max(0,split-lamp),title.h},m.name,ink,true);text(b,{split,title.y,b.width-split-2,title.h},gr,ink,false,true);}
-  else text(b,{lamp,title.y,b.width-lamp,title.h},m.name,ink,true);
-  if(showGR&&m.enabled&&title.h>=7){int bw=std::max(0,b.width-lamp-2);fill(b,{lamp,title.y+title.h-2,int(bw*std::clamp(m.gr/30.f,0.f,1.f)),1},m.colour);}
+  const bool comp=page==ddstrip::Comp;const auto sc=l.sidechainButton();int right=comp?sc.x:b.width;
+  if(showGR&&right>=62){int split=right/2;text(b,{lamp,title.y,std::max(0,split-lamp),title.h},m.name,ink,true);text(b,{split,title.y,right-split-2,title.h},gr,ink,false,true);}
+  else text(b,{lamp,title.y,std::max(0,right-lamp),title.h},m.name,ink,true);
+  if(showGR&&m.enabled&&title.h>=7){int bw=std::max(0,right-lamp-2);fill(b,{lamp,title.y+title.h-2,int(bw*std::clamp(m.gr/30.f,0.f,1.f)),1},m.colour);}
+  if(comp){fill(b,sc,s.compExternal?shade(m.colour,.65f):rgba(37,45,51));frame(b,sc,s.compExternal?m.colour:edge);text(b,sc,"SC",s.compExternal?ink:muted,true);}
   for(int i=0;i<m.count;++i){auto r=l.row(i);if(r.h<=0)continue;const auto& p=m.params[i];fill(b,r,rgba(28,34,38));frame(b,r,edge);
    int bw=std::max(0,r.w-2);if(r.h>=3)fill(b,{1,r.y+r.h-2,int(bw*std::clamp(p.normal,0.f,1.f)),1},shade(m.colour,.8f));
    char buf[32]{};valueText(buf,sizeof(buf),p,r.w>=75);

@@ -44,6 +44,7 @@ static void testRack(){
  }
  s.page=orderPage;std::vector<Pixel> pix(72*240);Bitmap b{pix.data(),72,240,72,false};check(paint(b,s));auto before=pix;s.order=ddstrip::move(s.order,0,5);check(paint(b,s));check(before!=pix);Layout l(72,240,orderPage);check(std::equal(before.begin(),before.begin()+72*l.graph().h,pix.begin()));
  check(Layout(74,240).graph().h==59);check(Layout(74,360).graph().h==59);check(Layout(100,300).graph().h==80);
+ s.page=ddstrip::Comp;s.compExternal=false;check(paint(b,s));auto internal=pix;s.compExternal=true;check(paint(b,s));check(internal!=pix);Layout compLayout(72,240,ddstrip::Comp,6);auto sc=compLayout.sidechainButton();check(sc.w>0&&sc.h>0&&compLayout.detailTitle().contains(sc.x,sc.y));check(sc.x>=Layout::lampWidth(72));check(std::equal(internal.begin(),internal.begin()+72*compLayout.graph().h,pix.begin()));
  check(validPage(ddstrip::Eq)==ddstrip::Comp);check(validPage(99)==ddstrip::Comp);
  std::cout<<"PASS: always-visible EQ, all six lower pages, hit layout, stride and reorder rendering\n";
 }

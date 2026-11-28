@@ -17,7 +17,7 @@ inline double pole(double ms,double sr){return 1.-std::exp(-1./(std::max(.01,ms)
 inline double peak(const Frame& x,int n){double v=0;for(int ch=0;ch<n;++ch)v=std::max(v,std::abs(x[ch]));return v;}
 inline double compReduction(double level,double threshold,double ratio,double knee){double over=level-threshold;double slope=1.-1./std::max(1.,ratio);if(knee<=0)return std::max(0.,over)*slope;if(over<=-knee*.5)return 0;if(over>=knee*.5)return over*slope;double v=over+knee*.5;return slope*v*v/(2.*knee);}
 struct Settings{
- bool gate=false,comp=false,tools=false,sat=false,limit=false;
+ bool gate=false,comp=false,tools=false,sat=false,limit=false,compExternal=false;
  double gateThreshold=-45,gateRange=60,gateAttack=2,gateHold=50,gateRelease=150;
  double compThreshold=-18,compRatio=4,compAttack=10,compRelease=100,compKnee=6,compMakeup=0;
  double deFreq=6500,deThreshold=-25,deRange=12,deAttack=1,deRelease=60;
@@ -74,6 +74,15 @@ public:
   ++frame;return warm?0.:std::max(0.,db(input/std::max(1e-12,gain)));
  }
 };
+// Match the external key to the program timeline when LIMIT precedes COMP.
+// Stores detector magnitude only; never sends key audio into the program.
+class KeyDelay {
+ std::vector<double> ring;std::size_t pos=0;
+public:
+ void prepare(int samples){ring.assign(std::size_t(std::max(0,samples)),0.);pos=0;}
+ double tick(double key){if(ring.empty())return key;double delayed=ring[pos];ring[pos]=key;if(++pos==ring.size())pos=0;return delayed;}
+};
+inline bool limiterBeforeComp(const Order& path){for(int m:path){if(m==Limit)return true;if(m==Comp)return false;}return false;}
 class Engine {
  double sr=48000;Settings p{};
  double gateGain=1,compGain=1,deGain=1;
@@ -95,7 +104,7 @@ public:
   limiter.configure(p.limit,p.limitInput,p.limitCeiling,p.limitRelease,sr);
  }
  double reduction(int m)const{return meters[m];}
- void process(int m,Frame& x,int n){
+ void process(int m,Frame& x,int n,double externalPeak=0.){
   switch(m){
    case Gate:{
     if(!p.gate){gateGain=1;gateOpen=true;hold=0;break;}
@@ -104,7 +113,8 @@ public:
     for(int ch=0;ch<n;++ch)x[ch]*=gateGain;meter(Gate,-db(gateGain));break;}
    case Comp:{
     if(!p.comp){compGain=1;break;}
-    double t=lin(-compReduction(db(peak(x,n)),p.compThreshold,p.compRatio,p.compKnee));
+    const double detector=p.compExternal?std::max(0.,externalPeak):peak(x,n);
+    double t=lin(-compReduction(db(detector),p.compThreshold,p.compRatio,p.compKnee));
     compGain+=(t-compGain)*(t<compGain?compAtk:compRel);
     for(int ch=0;ch<n;++ch)x[ch]*=compGain*makeup;meter(Comp,-db(compGain));break;}
    case Tools:{
