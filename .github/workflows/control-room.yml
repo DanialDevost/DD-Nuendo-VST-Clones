@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - 'Source/ControlRoom.cpp'
+      - 'Source/ControlRoomCore.h'
+      - 'tests/control_room.cpp'
       - 'CMakeLists.txt'
       - '.github/workflows/control-room.yml'
 jobs:
@@ -11,6 +13,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Core routing tests
+        shell: cmd
+        run: |
+          cmake -S . -B core-build -A x64 -DEQ_CORE_ONLY=ON
+          cmake --build core-build --config Release --target control_room_tests
+          ctest --test-dir core-build -C Release -R control_room_core --output-on-failure
       - name: Configure
         run: cmake -S . -B build -A x64
       - name: Build
