@@ -1,5 +1,6 @@
 #include <JuceHeader.h>
 #include "EQCore.h"
+#include "EmbeddedPainter.h"
 #include <pluginterfaces/base/funknown.h>
 #include <pluginterfaces/base/ftypes.h>
 #include <cstring>
@@ -130,6 +131,14 @@ public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x){
  void paint(Graphics& g)override{g.fillAll(panel);g.setColour(Colour(83,93,100));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.f),4,1.2f);for(int i=0;i<5;++i){int x=i==0?7:142+(i-1)*134;g.setColour(Colour(45,54,60));g.fillRoundedRectangle(float(x),267,131,114,2);g.setColour(Colour(75,87,94));g.drawRoundedRectangle(float(x),267,131,114,2,.8f);}g.setColour(ink);g.setFont(11.f);g.drawText("Gain",13,342,33,20,Justification::centredLeft);}
 };
 AudioProcessorEditor* EQ::createEditor(){return new Editor(*this);}
-Steinberg::TPtrInt Embedded::dispatch(int m,Steinberg::TPtrInt a,Steinberg::TPtrInt b){switch(m){case REAPER_FXEMBED_WM_IS_SUPPORTED:return 1;case REAPER_FXEMBED_WM_GETMINMAXINFO:{auto* h=reinterpret_cast<reaper::REAPER_FXEMBED_SizeHints*>(b);if(!h)return 0;h->preferred_aspect=2<<16;h->minimum_aspect=1<<15;h->min_width=24;h->min_height=18;h->max_width=2048;h->max_height=900;return 1;}case REAPER_FXEMBED_WM_CREATE:return 1;case REAPER_FXEMBED_WM_DESTROY:owner.gesture(selected,false);selected=-1;return 0;case REAPER_FXEMBED_WM_PAINT:{auto* h=reinterpret_cast<reaper::REAPER_FXEMBED_IBitmap*>(a);if(!h||!h->getBits()||h->getWidth()<1||h->getHeight()<1)return 0;int w=h->getWidth(),ht=h->getHeight();Image img(Image::RGB,w,ht,true);Graphics g(img);paintGraph(g,owner,{0.f,0.f,float(w),float(ht)},false);Image::BitmapData data(img,Image::BitmapData::readOnly);for(int y=0;y<ht;++y){auto* row=h->getBits()+std::ptrdiff_t(h->isFlipped()?ht-1-y:y)*h->getRowSpan();for(int x=0;x<w;++x){auto c=data.getPixelColour(x,y);row[x]=0xff000000u|(uint32_t(c.getRed())<<16)|(uint32_t(c.getGreen())<<8)|c.getBlue();}}return 1;}
- case REAPER_FXEMBED_WM_LBUTTONDOWN:case REAPER_FXEMBED_WM_LBUTTONUP:case REAPER_FXEMBED_WM_LBUTTONDBLCLK:case REAPER_FXEMBED_WM_MOUSEMOVE:{auto* d=reinterpret_cast<reaper::REAPER_FXEMBED_DrawInfo*>(b);if(!d)return 0;auto r=graphArea({0.f,0.f,float(d->width),float(d->height)});if(r.isEmpty())return 0;Point<float> pos(float(d->mouse_x),float(d->mouse_y));if(m==REAPER_FXEMBED_WM_LBUTTONDOWN){owner.gesture(selected,false);selected=nearest(owner,pos,r);owner.gesture(selected,true);}else if(m==REAPER_FXEMBED_WM_LBUTTONUP){owner.gesture(selected,false);selected=-1;}else if(m==REAPER_FXEMBED_WM_LBUTTONDBLCLK){int i=nearest(owner,pos,r);if(i>=0)owner.toggle(i);}else if(selected>=0)owner.move(selected,(pos.x-r.getX())/r.getWidth(),(pos.y-r.getY())/r.getHeight());return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}default:return 0;}}
+Steinberg::TPtrInt Embedded::dispatch(int m,Steinberg::TPtrInt a,Steinberg::TPtrInt b){switch(m){case REAPER_FXEMBED_WM_IS_SUPPORTED:return 1;case REAPER_FXEMBED_WM_GETMINMAXINFO:{auto* h=reinterpret_cast<reaper::REAPER_FXEMBED_SizeHints*>(b);if(!h)return 0;h->preferred_aspect=1<<16;h->minimum_aspect=1<<15;h->min_width=24;h->min_height=18;h->max_width=2048;h->max_height=900;return 1;}case REAPER_FXEMBED_WM_CREATE:return 1;case REAPER_FXEMBED_WM_DESTROY:owner.gesture(selected,false);selected=-1;return 0;case REAPER_FXEMBED_WM_PAINT:{
+ auto* h=reinterpret_cast<reaper::REAPER_FXEMBED_IBitmap*>(a);
+ if(!h)return 0;
+ ceq_embed::Snapshot snap;
+ snap.coeffs=owner.coeffs();snap.enabled=owner.enabled();snap.sr=owner.sampleRate();
+ snap.preFiltersActive=owner.pre("preOn")>.5f&&(owner.pre("preLCOn")>.5f||owner.pre("preHCOn")>.5f);
+ for(int i=0;i<4;++i)snap.bands[i]=owner.band(i);
+ const ceq_embed::Bitmap bmp{h->getBits(),h->getWidth(),h->getHeight(),h->getRowSpan(),h->isFlipped()};
+ return ceq_embed::paint(bmp,snap)?1:0;}
+ case REAPER_FXEMBED_WM_LBUTTONDOWN:case REAPER_FXEMBED_WM_LBUTTONUP:case REAPER_FXEMBED_WM_LBUTTONDBLCLK:case REAPER_FXEMBED_WM_MOUSEMOVE:{auto* d=reinterpret_cast<reaper::REAPER_FXEMBED_DrawInfo*>(b);if(!d)return 0;auto plot=ceq_embed::plot(d->width,d->height);auto r=Rectangle<float>(float(plot.left),float(plot.top),float(plot.right-plot.left),float(plot.bottom-plot.top));if(r.isEmpty())return 0;Point<float> pos(float(d->mouse_x),float(d->mouse_y));if(m==REAPER_FXEMBED_WM_LBUTTONDOWN){owner.gesture(selected,false);selected=nearest(owner,pos,r);owner.gesture(selected,true);}else if(m==REAPER_FXEMBED_WM_LBUTTONUP){owner.gesture(selected,false);selected=-1;}else if(m==REAPER_FXEMBED_WM_LBUTTONDBLCLK){int i=nearest(owner,pos,r);if(i>=0)owner.toggle(i);}else if(selected>=0)owner.move(selected,(pos.x-r.getX())/r.getWidth(),(pos.y-r.getY())/r.getHeight());return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}default:return 0;}}
 AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new EQ();}

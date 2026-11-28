@@ -1,5 +1,21 @@
 #include "EQCore.h"
+#include "EmbeddedPainter.h"
+#include <vector>
 #include <iostream>
 #include <cstdlib>
 void check(bool x){if(!x){std::cerr<<"FAIL\n";std::exit(1);}}
-int main(){using namespace ceq; for(double sr:{44100.,48000.,96000.,192000.}) {check(response(design({},sr),1000,sr)==0);for(double db:{-18.,18.}){Band p{true,1000,db,.707,Type::Bell};check(std::abs(response(design(p,sr),1000,sr)-db)<1e-6);}for(auto type:{Type::LowShelf,Type::HighShelf,Type::HighPass,Type::LowPass,Type::Bell})for(double f:{20.,100.,1000.,10000.,20000.})for(double q:{.1,.707,10.}){Band p{true,f,24,q,type};auto c=design(p,sr);check(std::abs(c.a2)<1 && 1+c.a1+c.a2>0 && 1-c.a1+c.a2>0);State s;for(int i=0;i<4096;++i)check(std::isfinite(s.tick(i==0?1:0,c)));}check(response(design({true,1000,0,.707,Type::HighPass},sr),100,sr)<-35);check(response(design({true,1000,0,.707,Type::LowPass},sr),10000,sr)<-35);}std::cout<<"PASS: unity, bell gain, cut response, pole stability and finite impulse responses at four sample rates\n";}
+static void testEmbed(){
+ using namespace ceq_embed;
+ constexpr int w=72,h=48,stride=79;constexpr Pixel sentinel=0xdeadbeef;
+ Snapshot snap;
+ std::vector<Pixel> normal(stride*h,sentinel),flipped(stride*h,sentinel),negative(stride*h,sentinel);
+ Bitmap a{normal.data(),w,h,stride,false},b{flipped.data(),w,h,stride,true},c{negative.data()+(h-1)*stride,w,h,-stride,false};
+ check(paint(a,snap));check(paint(b,snap));check(paint(c,snap));
+ const auto r=plot(w,h);check(a.row(gy(0,r))[r.left+5]==rgba(80,145,65));
+ for(int y=0;y<h;++y){for(int x=0;x<w;++x){check(a.row(y)[x]==b.row(y)[x]);check(a.row(y)[x]==c.row(y)[x]);check((a.row(y)[x]>>24)==255);}for(int x=w;x<stride;++x){check(a.row(y)[x]==sentinel);check(b.row(y)[x]==sentinel);check(c.row(y)[x]==sentinel);}}
+ snap.bands[1]={true,1000.,-12.,.707,ceq::Type::Bell};snap.coeffs[3]=ceq::design(snap.bands[1],48000.);
+ check(paint(a,snap));check(a.row(gy(-5,r))[fx(1000,r)]==rgba(43,79,37));
+ check(!paint({nullptr,w,h,stride,false},snap));
+ std::cout<<"PASS: native MCP paint, opaque pixels, row stride, flipped/negative stride and EQ fill\n";
+}
+int main(){testEmbed();using namespace ceq; for(double sr:{44100.,48000.,96000.,192000.}) {check(response(design({},sr),1000,sr)==0);for(double db:{-18.,18.}){Band p{true,1000,db,.707,Type::Bell};check(std::abs(response(design(p,sr),1000,sr)-db)<1e-6);}for(auto type:{Type::LowShelf,Type::HighShelf,Type::HighPass,Type::LowPass,Type::Bell})for(double f:{20.,100.,1000.,10000.,20000.})for(double q:{.1,.707,10.}){Band p{true,f,24,q,type};auto c=design(p,sr);check(std::abs(c.a2)<1 && 1+c.a1+c.a2>0 && 1-c.a1+c.a2>0);State s;for(int i=0;i<4096;++i)check(std::isfinite(s.tick(i==0?1:0,c)));}check(response(design({true,1000,0,.707,Type::HighPass},sr),100,sr)<-35);check(response(design({true,1000,0,.707,Type::LowPass},sr),10000,sr)<-35);}std::cout<<"PASS: unity, bell gain, cut response, pole stability and finite impulse responses at four sample rates\n";}
