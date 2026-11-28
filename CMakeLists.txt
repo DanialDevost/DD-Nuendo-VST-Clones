@@ -36,3 +36,10 @@ target_sources(ChannelStrip PRIVATE Source/ChannelStrip.cpp)
 target_include_directories(ChannelStrip PRIVATE "${JUCE_ROOT}/examples/Plugins")
 target_compile_definitions(ChannelStrip PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(ChannelStrip PRIVATE juce::juce_audio_utils juce::juce_audio_processors_headless PUBLIC juce::juce_recommended_config_flags)
+
+# Independent Control Room diagnostic target.
+juce_add_plugin(ControlRoom COMPANY_NAME "Independent Audio Tools" BUNDLE_ID "org.independentaudio.controlroom" PLUGIN_MANUFACTURER_CODE IaTl PLUGIN_CODE CrDg FORMATS VST3 PRODUCT_NAME "Control Room Diagnostic" IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE IS_MIDI_EFFECT FALSE COPY_PLUGIN_AFTER_BUILD FALSE)
+juce_generate_juce_header(ControlRoom)
+target_sources(ControlRoom PRIVATE Source/ControlRoom.cpp)
+target_compile_definitions(ControlRoom PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(ControlRoom PRIVATE juce::juce_audio_utils juce::juce_audio_processors_headless PUBLIC juce::juce_recommended_config_flags)
