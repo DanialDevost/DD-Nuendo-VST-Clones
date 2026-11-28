@@ -1,0 +1,125 @@
+#pragma once
+// Independently designed channel-strip DSP. No allocations during processing.
+#include "EQCore.h"
+#include <cstdint>
+#include <vector>
+namespace ddstrip {
+enum Module : int { Gate, Comp, Eq, Tools, Sat, Limit, Count };
+using Frame=std::array<double,ceq::channels>;
+using Order=std::array<int,Count>;
+constexpr Order defaultOrder{Gate,Comp,Eq,Tools,Sat,Limit};
+inline int pack(Order a){int x=0;for(int i=0;i<Count;++i)x|=(a[i]&7)<<(3*i);return x;}
+inline Order unpack(int x){Order a{};int used=0;for(int i=0;i<Count;++i){int m=(x>>(3*i))&7;if(m>=Count||(used&(1<<m)))return defaultOrder;a[i]=m;used|=1<<m;}return a;}
+inline Order move(Order a,int from,int to){if(from<0||from>=Count||to<0||to>=Count)return a;int m=a[from];if(from<to)for(int i=from;i<to;++i)a[i]=a[i+1];else for(int i=from;i>to;--i)a[i]=a[i-1];a[to]=m;return a;}
+inline double lin(double db){return std::pow(10.,db/20.);}
+inline double db(double g){return 20.*std::log10(std::max(1e-12,g));}
+inline double pole(double ms,double sr){return 1.-std::exp(-1./(std::max(.01,ms)*.001*sr));}
+inline double peak(const Frame& x,int n){double v=0;for(int ch=0;ch<n;++ch)v=std::max(v,std::abs(x[ch]));return v;}
+inline double compReduction(double level,double threshold,double ratio,double knee){double over=level-threshold;double slope=1.-1./std::max(1.,ratio);if(knee<=0)return std::max(0.,over)*slope;if(over<=-knee*.5)return 0;if(over>=knee*.5)return over*slope;double v=over+knee*.5;return slope*v*v/(2.*knee);}
+struct Settings{
+ bool gate=false,comp=false,tools=false,sat=false,limit=false;
+ double gateThreshold=-45,gateRange=60,gateAttack=2,gateHold=50,gateRelease=150;
+ double compThreshold=-18,compRatio=4,compAttack=10,compRelease=100,compKnee=6,compMakeup=0;
+ double deFreq=6500,deThreshold=-25,deRange=12,deAttack=1,deRelease=60;
+ double satDrive=6,satMix=100,satOutput=0;
+ double limitInput=0,limitCeiling=-1,limitRelease=100;
+};
+// Four phases of a normalized 16-tap windowed-sinc interpolation model.
+// At phase 0 the reconstruction is exactly a delayed original sample.
+struct TruePeakModel{
+ static constexpr int taps=16,phases=4;
+ std::array<std::array<double,taps>,phases> h{};
+ TruePeakModel(){h[0][8]=1.;for(int p=1;p<phases;++p){double sum=0;for(int j=0;j<taps;++j){double d=j-(8.-p*.25);double sinc=std::sin(ceq::pi*d)/(ceq::pi*d);double z=d/8.;double w=std::abs(z)>=1.?0.:.42+.5*std::cos(ceq::pi*z)+.08*std::cos(2.*ceq::pi*z);h[p][j]=sinc*w;sum+=h[p][j];}for(auto& v:h[p])v/=sum;}}
+};
+// Linked lookahead limiter. In addition to the measured interpolated peak,
+// use positive/negative lobe bounds, which remain safe for any nonnegative
+// time-varying gain no larger than the computed ceiling / bound.
+class Limiter{
+ struct Entry{std::uint64_t i=0;double v=0;};
+ TruePeakModel model;
+ std::vector<Frame> ring;
+ std::vector<Entry> queue;
+ std::uint64_t frame=0,head=0,tail=0;
+ int delay=0,warm=0;
+ double gain=1,release=1,input=1,ceiling=1;
+ bool on=false,wasOn=false;
+public:
+ int prepare(double sr){delay=std::max(TruePeakModel::taps,int(std::ceil(sr*.005)));ring.assign(std::size_t(delay+1),Frame{});queue.assign(std::size_t(delay+2),Entry{});frame=head=tail=0;warm=0;gain=1;on=wasOn=false;return delay;}
+ int latency()const{return delay;}
+ void configure(bool active,double inDb,double ceilDb,double rel,double sr){on=active;input=lin(inDb);ceiling=lin(ceilDb-.1);release=pole(rel,sr);}
+ double process(Frame& x,int n){
+  if(ring.empty())return 0;
+  const auto cap=ring.size();ring[frame%cap]=x;
+  Frame out{};if(frame>=std::uint64_t(delay))out=ring[(frame-delay)%cap];
+  if(!on){head=tail=0;wasOn=false;gain=1;x=out;++frame;return 0;}
+  if(!wasOn){head=tail=0;gain=input;warm=frame>0?delay:0;wasOn=true;}
+  double bound=peak(x,n);
+  // Each phase covers the previous sixteen input samples. Use signed sums
+  // rather than total absolute energy to reduce unnecessary attenuation.
+  std::array<const Frame*,TruePeakModel::taps> past{};for(int j=0;j<TruePeakModel::taps;++j)if(frame>=std::uint64_t(j))past[j]=&ring[(frame-j)%cap];
+  for(int ch=0;ch<n;++ch)for(int p=1;p<TruePeakModel::phases;++p){
+   double positive=0,negative=0;
+   for(int j=0;j<TruePeakModel::taps;++j){if(!past[j])continue;double v=model.h[p][j]*(*past[j])[ch];if(v>=0)positive+=v;else negative-=v;}
+   bound=std::max(bound,std::max(positive,negative));
+  }
+  const auto earliest=frame>=std::uint64_t(delay)?frame-delay:0;
+  const auto qc=queue.size();while(head<tail&&queue[head%qc].i<earliest)++head;
+  while(head<tail&&queue[(tail-1)%qc].v<=bound)--tail;
+  queue[tail%qc]={frame,bound};++tail;
+  double target=std::min(input,ceiling/std::max(1e-12,queue[head%qc].v));
+  // Immediate downwards action, smooth release. Lookahead allows every
+  // sample contributing to a future interpolated peak to be attenuated.
+  if(warm>0){--warm;gain=0;}else if(gain==0.||target<gain)gain=target;else gain+=(target-gain)*release;
+  for(int ch=0;ch<n;++ch)x[ch]=out[ch]*gain;
+  ++frame;return warm?0.:std::max(0.,db(input/std::max(1e-12,gain)));
+ }
+};
+class Engine {
+ double sr=48000;Settings p{};
+ double gateGain=1,compGain=1,deGain=1;
+ bool gateOpen=true;int hold=0;
+ double gateAtk=1,gateRel=1,gateFloor=1,gateThresh=0,gateClose=0;
+ double compAtk=1,compRel=1,makeup=1,deAtk=1,deRel=1,deThresh=0;
+ double satDrive=1,satMix=1,satOut=1,dcPole=0;
+ ceq::Coeff deHP{};std::array<ceq::State,ceq::channels> deState{};
+ std::array<double,ceq::channels> dcX{},dcY{};
+ Limiter limiter;
+ std::array<double,Count> meters{};
+ void meter(int m,double v){meters[m]=std::max(meters[m],std::clamp(v,0.,60.));}
+public:
+ int prepare(double sampleRate){sr=std::max(1000.,sampleRate);gateGain=compGain=deGain=1;gateOpen=true;hold=0;deState={};dcX={};dcY={};meters={};return limiter.prepare(sr);}
+ void begin(const Settings& s){
+  if(p.tools&&!s.tools)deState={};if(p.sat&&!s.sat){dcX={};dcY={};}p=s;meters={};gateAtk=pole(p.gateAttack,sr);gateRel=pole(p.gateRelease,sr);gateFloor=lin(-p.gateRange);gateThresh=lin(p.gateThreshold);gateClose=lin(p.gateThreshold-3);
+  compAtk=pole(p.compAttack,sr);compRel=pole(p.compRelease,sr);makeup=lin(p.compMakeup);deAtk=pole(p.deAttack,sr);deRel=pole(p.deRelease,sr);deThresh=lin(p.deThreshold);
+  deHP=ceq::design({true,p.deFreq,0,.70710678,ceq::Type::HighPass},sr);satDrive=lin(p.satDrive);satMix=std::clamp(p.satMix*.01,0.,1.);satOut=lin(p.satOutput);dcPole=std::exp(-2.*ceq::pi*10./sr);
+  limiter.configure(p.limit,p.limitInput,p.limitCeiling,p.limitRelease,sr);
+ }
+ double reduction(int m)const{return meters[m];}
+ void process(int m,Frame& x,int n){
+  switch(m){
+   case Gate:{
+    if(!p.gate){gateGain=1;gateOpen=true;hold=0;break;}
+    double v=peak(x,n);if(v>=gateThresh||(gateOpen&&v>=gateClose)){gateOpen=true;hold=int(p.gateHold*.001*sr);}else if(hold>0)--hold;else gateOpen=false;
+    double t=gateOpen?1.:gateFloor;gateGain+=(t-gateGain)*(t>gateGain?gateAtk:gateRel);
+    for(int ch=0;ch<n;++ch)x[ch]*=gateGain;meter(Gate,-db(gateGain));break;}
+   case Comp:{
+    if(!p.comp){compGain=1;break;}
+    double t=lin(-compReduction(db(peak(x,n)),p.compThreshold,p.compRatio,p.compKnee));
+    compGain+=(t-compGain)*(t<compGain?compAtk:compRel);
+    for(int ch=0;ch<n;++ch)x[ch]*=compGain*makeup;meter(Comp,-db(compGain));break;}
+   case Tools:{
+    if(!p.tools){deGain=1;break;}
+    Frame hi{};for(int ch=0;ch<n;++ch)hi[ch]=deState[ch].tick(x[ch],deHP);
+    double excess=std::max(0.,db(peak(hi,n)/deThresh));double t=lin(-std::min(p.deRange,excess));
+    deGain+=(t-deGain)*(t<deGain?deAtk:deRel);
+    for(int ch=0;ch<n;++ch)x[ch]+=hi[ch]*(deGain-1.);meter(Tools,-db(deGain));break;}
+   case Sat:{
+    if(!p.sat)break;
+    constexpr double bias=.18;const double origin=std::tanh(bias),normal=1./(1.-origin*origin);
+    for(int ch=0;ch<n;++ch){double shaped=(std::tanh(x[ch]*satDrive+bias)-origin)*normal;double wet=shaped-dcX[ch]+dcPole*dcY[ch];dcX[ch]=shaped;dcY[ch]=wet;x[ch]=((1.-satMix)*x[ch]+satMix*wet)*satOut;}break;}
+   case Limit:meter(Limit,limiter.process(x,n));break;
+   default:break;
+  }
+ }
+};
+}

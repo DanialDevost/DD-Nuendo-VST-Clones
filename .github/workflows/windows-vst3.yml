@@ -24,7 +24,7 @@ jobs:
       - name: Build and run DSP tests
         shell: pwsh
         run: |
-          cmake --build build --config Release --target eq_tests --parallel 4
+          cmake --build build --config Release --target eq_tests strip_tests --parallel 4
           if ($LASTEXITCODE -ne 0) { throw 'DSP test compilation failed' }
           ctest --test-dir build -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'DSP tests failed' }

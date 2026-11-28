@@ -1,0 +1,24 @@
+#include "StripDSP.h"
+#include <iostream>
+#include <cstdlib>
+void check(bool b,const char* what){if(!b){std::cerr<<"FAIL: "<<what<<"\n";std::exit(1);}}
+int main(){using namespace ddstrip;
+ for(int a=0;a<Count;++a)for(int b=0;b<Count;++b){auto o=move(defaultOrder,a,b);check(o[b]==defaultOrder[a],"move");check(unpack(pack(o))==o,"order round-trip");}
+ check(unpack(0)==defaultOrder,"invalid order fallback");check(std::abs(compReduction(-6,-18,4,0)-9)<1e-9,"ratio");
+ for(double sr:{44100.,48000.,96000.,192000.}){
+  Engine e;int d=e.prepare(sr);Settings p;e.begin(p);for(int i=0;i<d+3;++i){Frame x{};x[0]=i==0?.5:0;x[15]=i==0?-.3:0;for(int m:defaultOrder)e.process(m,x,16);check(x[0]==(i==d?.5:0)&&x[15]==(i==d?-.3:0),"bypass delay and channels");}
+  p.gate=true;e.prepare(sr);e.begin(p);Frame x{};for(int i=0;i<int(sr);++i){x[0]=.001;e.process(Gate,x,1);}check(x[0]<.00001,"gate close");
+  p.comp=true;p.compKnee=0;p.compThreshold=-18;p.compRatio=4;p.compMakeup=0;e.prepare(sr);e.begin(p);for(int i=0;i<int(sr*.2);++i){x[0]=x[1]=.5;e.process(Comp,x,2);}check(std::abs(db(x[0])-(-18+(db(.5)+18)/4))<.02,"compressor steady state");
+  p.tools=true;e.prepare(sr);e.begin(p);for(int i=0;i<int(sr*.2);++i){x[0]=.5*std::sin(2*ceq::pi*9000*i/sr);e.process(Tools,x,1);check(std::isfinite(x[0]),"deesser finite");}check(e.reduction(Tools)>3,"deesser reduction");
+  p.sat=true;e.prepare(sr);e.begin(p);for(int i=0;i<1000;++i){x[0]=std::sin(2*ceq::pi*1000*i/sr);e.process(Sat,x,1);check(std::isfinite(x[0]),"saturation finite");}
+  Limiter l;int ld=l.prepare(sr);l.configure(true,6,-1,100,sr);TruePeakModel model;std::vector<Frame> history;history.reserve(6000+ld);
+  double maxPeak=0;for(int i=0;i<6000+ld;++i){Frame f{};f[0]=1.4*std::sin(2*ceq::pi*.225*i+.7);f[1]=i%77==0?2.0:.8*std::sin(2*ceq::pi*.39*i+.31);l.process(f,2);history.push_back(f);for(int ch=0;ch<2;++ch)for(int phase=0;phase<4;++phase){double z=0;for(int j=0;j<TruePeakModel::taps&&j<=i;++j)z+=model.h[phase][j]*history[i-j][ch];maxPeak=std::max(maxPeak,std::abs(z));}}
+  check(maxPeak<=lin(-1)+1e-9,"4x interpolated ceiling");check(maxPeak>0.05,"limiter nonzero");
+  // Independent, longer 8x reconstruction for these test signals (not a
+  // substitute for external ITU/EBU conformance testing).
+  double peak8=0;for(int p8=0;p8<8;++p8){std::array<double,48> h{};double sum=0;for(int j=0;j<48;++j){double d8=j-(24.-p8/8.);double z=d8/24.;double w=std::abs(z)>=1.?0.:.42+.5*std::cos(ceq::pi*z)+.08*std::cos(2.*ceq::pi*z);h[j]=(std::abs(d8)<1e-9?1.:std::sin(ceq::pi*d8)/(ceq::pi*d8))*w;sum+=h[j];}for(auto& v:h)v/=sum;for(int i=47;i<int(history.size());++i)for(int ch=0;ch<2;++ch){double v=0;for(int j=0;j<48;++j)v+=h[j]*history[i-j][ch];peak8=std::max(peak8,std::abs(v));}}check(peak8<=lin(-1)+.003,"independent 8x reconstruction");
+  // Low-level signal should not fade in at playback start.
+  Limiter clean;int cd=clean.prepare(sr);clean.configure(true,0,-1,100,sr);for(int i=0;i<cd+10;++i){Frame f{};f[0]=.05;clean.process(f,1);if(i>=cd)check(std::abs(f[0]-.05)<1e-10,"clean low-level delay");}
+ }
+ std::cout<<"PASS: order, bypass/PDC, 16-channel routing, gate, comp, deesser, saturation and 4x true peak ceiling\n";
+}
