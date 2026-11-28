@@ -1,5 +1,6 @@
 #include "EQCore.h"
 #include "EmbeddedPainter.h"
+#include "EmbeddedStripRack.h"
 #include <vector>
 #include <iostream>
 #include <cstdlib>
@@ -18,4 +19,18 @@ static void testEmbed(){
  check(!paint({nullptr,w,h,stride,false},snap));
  std::cout<<"PASS: native MCP paint, opaque pixels, row stride, flipped/negative stride and EQ fill\n";
 }
-int main(){testEmbed();using namespace ceq; for(double sr:{44100.,48000.,96000.,192000.}) {check(response(design({},sr),1000,sr)==0);for(double db:{-18.,18.}){Band p{true,1000,db,.707,Type::Bell};check(std::abs(response(design(p,sr),1000,sr)-db)<1e-6);}for(auto type:{Type::LowShelf,Type::HighShelf,Type::HighPass,Type::LowPass,Type::Bell})for(double f:{20.,100.,1000.,10000.,20000.})for(double q:{.1,.707,10.}){Band p{true,f,24,q,type};auto c=design(p,sr);check(std::abs(c.a2)<1 && 1+c.a1+c.a2>0 && 1-c.a1+c.a2>0);State s;for(int i=0;i<4096;++i)check(std::isfinite(s.tick(i==0?1:0,c)));}check(response(design({true,1000,0,.707,Type::HighPass},sr),100,sr)<-35);check(response(design({true,1000,0,.707,Type::LowPass},sr),10000,sr)<-35);}std::cout<<"PASS: unity, bell gain, cut response, pole stability and finite impulse responses at four sample rates\n";}
+static void testRack(){
+ using namespace strip_embed;constexpr Pixel sentinel=0xdeadbeef;
+ Snapshot s;const char* names[]={"GATE","COMP","EQ","TOOLS","SAT","LIMIT"};
+ for(int i=0;i<ddstrip::Count;++i){auto& m=s.modules[i];m.name=names[i];m.enabled=true;m.colour=rgba(55+i*20,110,90);m.gr=12;m.count=i==ddstrip::Eq?0:6;for(int j=0;j<m.count;++j)m.params[j]={"Threshold"," dB",-24,.4f,false};}
+ for(int w:{24,48,72,105,160})for(int h:{18,56,130,240})for(int mode:{-2,-1,ddstrip::Gate+0}){
+  s.rack=mode!=-2;s.detail=mode<0?-1:mode;int stride=w+7;
+  std::vector<Pixel> a(stride*h,sentinel),b(stride*h,sentinel);
+  Bitmap x{a.data(),w,h,stride,false},y{b.data(),w,h,stride,true};check(paint(x,s));check(paint(y,s));
+  for(int row=0;row<h;++row){for(int col=0;col<w;++col){check(x.row(row)[col]==y.row(row)[col]);check((x.row(row)[col]>>24)==255);}for(int col=w;col<stride;++col){check(x.row(row)[col]==sentinel);check(y.row(row)[col]==sentinel);}}
+ }
+ Layout l(72,130);for(int i=0;i<ddstrip::Count;++i){auto r=l.row(i);check(l.slot(35,r.y+r.h/2)==i);}check(l.slot(30,0)==-1);
+ s.rack=true;s.detail=-1;std::vector<Pixel> pix(72*130);Bitmap b{pix.data(),72,130,72,false};check(paint(b,s));auto before=pix;s.order=ddstrip::move(s.order,0,5);check(paint(b,s));check(before!=pix);
+ std::cout<<"PASS: strip rack modes, narrow bounds, flipped stride, opacity, hit layout and reorder rendering\n";
+}
+int main(){testEmbed();testRack();using namespace ceq; for(double sr:{44100.,48000.,96000.,192000.}) {check(response(design({},sr),1000,sr)==0);for(double db:{-18.,18.}){Band p{true,1000,db,.707,Type::Bell};check(std::abs(response(design(p,sr),1000,sr)-db)<1e-6);}for(auto type:{Type::LowShelf,Type::HighShelf,Type::HighPass,Type::LowPass,Type::Bell})for(double f:{20.,100.,1000.,10000.,20000.})for(double q:{.1,.707,10.}){Band p{true,f,24,q,type};auto c=design(p,sr);check(std::abs(c.a2)<1 && 1+c.a1+c.a2>0 && 1-c.a1+c.a2>0);State s;for(int i=0;i<4096;++i)check(std::isfinite(s.tick(i==0?1:0,c)));}check(response(design({true,1000,0,.707,Type::HighPass},sr),100,sr)<-35);check(response(design({true,1000,0,.707,Type::LowPass},sr),10000,sr)<-35);}std::cout<<"PASS: unity, bell gain, cut response, pole stability and finite impulse responses at four sample rates\n";}
