@@ -1,0 +1,22 @@
+name: Control Room Diagnostic
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Source/ControlRoom.cpp'
+      - 'CMakeLists.txt'
+      - '.github/workflows/control-room.yml'
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --target ControlRoom_VST3 --parallel 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Control-Room-Diagnostic-Windows-x64
+          path: build/ControlRoom_artefacts/Release/VST3/
+          if-no-files-found: error
