@@ -26,32 +26,7 @@ jobs:
         run: |
           cmake --build build --config Release --target eq_tests strip_tests --parallel 4
           if ($LASTEXITCODE -ne 0) { throw 'DSP test compilation failed' }
-          ctest --test-dir build -C Release --output-on-failure -R '^(eq_core|strip_core)
-          if ($LASTEXITCODE -ne 0) { throw 'DSP tests failed' }
-      - name: Compile Windows x64 VST3 (Release)
-        shell: pwsh
-        run: |
-          cmake --build build --config Release --target ChannelEQ_VST3 --parallel 4
-          if ($LASTEXITCODE -ne 0) { throw 'VST3 compilation failed' }
-      - name: Package VST3 bundle
-        shell: pwsh
-        run: |
-          $root = 'build/ChannelEQ_artefacts/Release/VST3'
-          $bundle = Join-Path $root 'Channel EQ.vst3'
-          if (-not (Test-Path -LiteralPath $bundle)) { throw "Missing VST3 bundle: $bundle" }
-          $binary = Join-Path $bundle 'Contents/x86_64-win/Channel EQ.vst3'
-          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing x64 plugin binary: $binary" }
-          New-Item -ItemType Directory -Force distribution | Out-Null
-          Copy-Item -LiteralPath $bundle -Destination distribution -Recurse
-          Compress-Archive -Path 'distribution/*' -DestinationPath 'ChannelEQ-Windows-x64-VST3.zip' -Force
-      - name: Upload VST3 ready for installation
-        uses: actions/upload-artifact@v4
-        with:
-          name: ChannelEQ-Windows-x64-VST3
-          path: ChannelEQ-Windows-x64-VST3.zip
-          if-no-files-found: error
-          retention-days: 30
-
+          ctest --test-dir build -C Release --output-on-failure -R '^(eq_core|strip_core)$'
           if ($LASTEXITCODE -ne 0) { throw 'DSP tests failed' }
       - name: Compile Windows x64 VST3 (Release)
         shell: pwsh
