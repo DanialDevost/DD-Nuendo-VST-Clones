@@ -83,6 +83,9 @@ public:
  l.add(std::make_unique<MeterParam>("compGR","Comp Gain Reduction",24));
  l.add(std::make_unique<MeterParam>("deGR","De-Esser Gain Reduction",24));
  l.add(std::make_unique<MeterParam>("limitGR","Limiter Gain Reduction",24));
+ // Append after all existing parameters to preserve automation identity.
+ l.add(std::make_unique<AudioParameterChoice>(ParameterID{"preLCSlope",1},"Pre Low Cut Slope",StringArray{"6 dB/Oct","12 dB/Oct","24 dB/Oct","36 dB/Oct","48 dB/Oct"},1));
+ l.add(std::make_unique<AudioParameterChoice>(ParameterID{"preHCSlope",1},"Pre High Cut Slope",StringArray{"6 dB/Oct","12 dB/Oct","24 dB/Oct","36 dB/Oct","48 dB/Oct"},1));
  return l;}
  AudioProcessorValueTreeState params{*this,nullptr,"ChannelStripState",layout()};
  EQ():AudioProcessor(BusesProperties().withInput("Input",AudioChannelSet::stereo(),true).withOutput("Output",AudioChannelSet::stereo(),true)),embed(*this){global=params.getRawParameterValue("eqOn");for(int i=0;i<4;++i){on[i]=params.getRawParameterValue(id(i,"on"));hz[i]=params.getRawParameterValue(id(i,"hz"));db[i]=params.getRawParameterValue(id(i,"db"));q[i]=params.getRawParameterValue(id(i,"q"));type[i]=(i==0||i==3)?params.getRawParameterValue(id(i,"type")):nullptr;}startTimerHz(30);}
@@ -92,7 +95,25 @@ public:
  bool enabled()const{return global->load()>.5f;}
  double sampleRate() const{return sr.load();}
  float pre(const char* key)const{return params.getRawParameterValue(key)->load();}
- std::array<ceq::Coeff,6> coeffs()const{std::array<ceq::Coeff,6> c{};if(pre("preOn")>.5f){c[0]=ceq::design({pre("preLCOn")>.5f,pre("preLC"),0,.70710678,ceq::Type::HighPass},sampleRate());c[1]=ceq::design({pre("preHCOn")>.5f,pre("preHC"),0,.70710678,ceq::Type::LowPass},sampleRate());}if(enabled())for(int i=0;i<4;++i)c[i+2]=ceq::design(band(i),sampleRate());return c;}
+ static std::array<ceq::Coeff,4> cutStages(bool on,bool highPass,double hz,double sr,int choice){
+  std::array<ceq::Coeff,4> c{};if(!on)return c;
+  sr=std::max(1000.,sr);hz=std::clamp(hz,10.,sr*.49);
+  const int orders[]={1,2,4,6,8};const int n=orders[std::clamp(choice,0,4)];
+  if(n==1){const double k=std::tan(ceq::pi*hz/sr),a=(k-1)/(k+1),b=highPass?1/(1+k):k/(1+k);c[0]={b,highPass?-b:b,0,a,0};return c;}
+  for(int i=0;i<n/2;++i){const double q=1/(2*std::cos(ceq::pi*(2*i+1)/(2*n)));
+   c[i]=ceq::design({true,hz,0,q,highPass?ceq::Type::HighPass:ceq::Type::LowPass},sr);}
+  return c;
+ }
+ std::array<ceq::Coeff,12> coeffs()const{
+  std::array<ceq::Coeff,12> c{};
+  if(pre("preOn")>.5f){
+   auto lc=cutStages(pre("preLCOn")>.5f,true,pre("preLC"),sampleRate(),int(pre("preLCSlope")));
+   auto hc=cutStages(pre("preHCOn")>.5f,false,pre("preHC"),sampleRate(),int(pre("preHCSlope")));
+   c[0]=lc[0];c[1]=hc[0];for(int i=1;i<4;++i){c[5+i]=lc[i];c[8+i]=hc[i];}
+  }
+  if(enabled())for(int i=0;i<4;++i)c[i+2]=ceq::design(band(i),sampleRate());
+  return c;
+ }
  int rackPage()const{return strip_embed::validPage(embeddedPage.load());}
  void setRackPage(int page){page=strip_embed::validPage(page);if(embeddedPage.exchange(page)!=page)updateHostDisplay();}
  ddstrip::Order order()const{return ddstrip::unpack(orderCode.load());}
@@ -120,8 +141,8 @@ public:
  template<class T> void run(AudioBuffer<T>& b){
   ScopedNoDenormals no;const auto target=coeffs();const auto gain=preTarget();const double a=1.-std::exp(-1./(.005*sampleRate()));auto ptr=b.getArrayOfWritePointers();const int n=std::min(ceq::channels,b.getNumChannels());const auto path=order();strip.begin(stripSettings());
   for(int j=0;j<b.getNumSamples();++j){
-   preLevel+=(gain-preLevel)*a;for(int i=0;i<6;++i)ceq::approach(current[i],target[i],a);
-   ddstrip::Frame x{};for(int ch=0;ch<n;++ch){double v=ptr[ch][j]*preLevel;for(int i=0;i<2;++i)v=state[i][ch].tick(v,current[i]);x[ch]=v;}
+   preLevel+=(gain-preLevel)*a;for(int i=0;i<12;++i)ceq::approach(current[i],target[i],a);
+   ddstrip::Frame x{};for(int ch=0;ch<n;++ch){double v=ptr[ch][j]*preLevel;for(int i=0;i<2;++i)v=state[i][ch].tick(v,current[i]);for(int i=6;i<12;++i)v=state[i][ch].tick(v,current[i]);x[ch]=v;}
    for(int m:path){if(m==ddstrip::Eq){for(int ch=0;ch<n;++ch)for(int i=2;i<6;++i)x[ch]=state[i][ch].tick(x[ch],current[i]);}else strip.process(m,x,n);}
    for(int ch=0;ch<n;++ch)ptr[ch][j]=T(x[ch]);
   }
@@ -137,7 +158,7 @@ public:
  void getStateInformation(MemoryBlock& b)override{auto stateCopy=params.copyState();stateCopy.setProperty("stripOrder",orderCode.load(),nullptr);stateCopy.setProperty("embeddedPage",rackPage(),nullptr);if(auto x=stateCopy.createXml())copyXmlToBinary(*x,b);}
  void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n);x&&x->hasTagName(params.state.getType())){auto v=ValueTree::fromXml(*x);orderCode.store(ddstrip::pack(ddstrip::unpack(int(v.getProperty("stripOrder",ddstrip::pack(ddstrip::defaultOrder))))));embeddedPage.store(strip_embed::validPage(int(v.getProperty("embeddedPage",ddstrip::Comp))));params.replaceState(v);}}
 private:
- std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};double preLevel=1.;std::array<ceq::Coeff,6> current{};std::array<std::array<ceq::State,16>,6> state{};ddstrip::Engine strip;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
+ std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};double preLevel=1.;std::array<ceq::Coeff,12> current{};std::array<std::array<ceq::State,16>,12> state{};ddstrip::Engine strip;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
 };
 // Original vector artwork inspired by the N8 Channel Settings reference.
 static const Colour panel(52,57,63), graphBG(17,21,24), ink(187,197,205), accent(62,126,49), muted(103,118,128), yellow(224,212,95);
@@ -231,13 +252,14 @@ public:
 
 class Editor final:public AudioProcessorEditor,private Timer {
  using SA=AudioProcessorValueTreeState::SliderAttachment;using BA=AudioProcessorValueTreeState::ButtonAttachment;using CA=AudioProcessorValueTreeState::ComboBoxAttachment;
- EQ& p;ChannelLook lf;Graph graph;ToggleButton master{""},preOn{"PRE"},hcOn{"HC"},lcOn{"LC"},phase{"Phase 0°"};std::array<Slider,3> preSlider;std::array<std::unique_ptr<SA>,3> preA;std::array<std::unique_ptr<BA>,5> buttons;
+ EQ& p;ChannelLook lf;Graph graph;ToggleButton master{""},preOn{"PRE"},hcOn{"HC"},lcOn{"LC"},phase{"Phase 0°"};std::array<Slider,3> preSlider;std::array<std::unique_ptr<SA>,3> preA;std::array<ComboBox,2> slopeBox;std::array<std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment>,2> slopeA;std::array<std::unique_ptr<BA>,5> buttons;
  struct Controls{ToggleButton on;ComboBox type;std::array<Slider,3> slider;std::array<std::unique_ptr<SA>,3> a;std::unique_ptr<BA> b;std::unique_ptr<CA> c;};std::array<Controls,4> controls;TextButton eqTab{"Equalizer"},stripTab{"Channel Strip"};StripPanel stripPanel;bool stripShown=false;
  void slider(Slider& s,const String& name,const String& suffix,double reset){s.setName(name);s.setSliderStyle(Slider::LinearHorizontal);s.setTextBoxStyle(Slider::NoTextBox,false,0,0);s.setSliderSnapsToMousePosition(false);s.setVelocityBasedMode(false);s.setMouseDragSensitivity(220);s.setTextValueSuffix(suffix);s.setNumDecimalPlacesToDisplay(name=="Frequency"?0:name=="Q"?2:1);s.setDoubleClickReturnValue(true,reset);s.setTooltip(name+" — drag or scroll; double-click to reset");addAndMakeVisible(s);}
 public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x),stripPanel(x,[this]{showStrip(false);}){
  lf.setColour(ComboBox::textColourId,ink);lf.setColour(PopupMenu::backgroundColourId,panel);lf.setColour(PopupMenu::textColourId,ink);lf.setColour(PopupMenu::highlightedBackgroundColourId,Colour(59,83,56));setLookAndFeel(&lf);addAndMakeVisible(graph);
  std::array<ToggleButton*,5> b{{&master,&preOn,&hcOn,&lcOn,&phase}};const char* bid[]={"eqOn","preOn","preHCOn","preLCOn","prePhase"};for(int i=0;i<5;++i){addAndMakeVisible(*b[i]);buttons[i]=std::make_unique<BA>(p.params,bid[i],*b[i]);}preOn.setName("lamp");master.setTooltip("Global EQ bypass");master.setName("lamp");phase.setTooltip("Invert input polarity");
  const char* pid[]={"preHC","preLC","preGain"};for(int i=0;i<3;++i){slider(preSlider[i],i<2?"Frequency":"Gain",i<2?" Hz":" dB",i==0?20000:i==1?20:0);preA[i]=std::make_unique<SA>(p.params,pid[i],preSlider[i]);}
+ for(int i=0;i<2;++i){auto& cb=slopeBox[i];cb.addItemList(StringArray{"6","12","24","36","48"},1);cb.setTooltip("Filter slope (dB/octave)");addAndMakeVisible(cb);slopeA[i]=std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(p.params,i==0?"preHCSlope":"preLCSlope",cb);}
  const char* names[]={"1  LO","2  LMF","3  HMF","4  HI"};const char* ids[]={"db","hz","q"};for(int i=0;i<4;++i){auto& c=controls[i];c.on.setButtonText(names[i]);addAndMakeVisible(c.on);c.b=std::make_unique<BA>(p.params,EQ::id(i,"on"),c.on);
  if(i==0||i==3){c.type.addItemList(i==0?StringArray{"Bell","Shelf","Cut"}:StringArray{"Bell","Shelf","Cut"},1);c.c=std::make_unique<CA>(p.params,EQ::id(i,"type"),c.type);}else{c.type.addItem("Bell",1);c.type.setSelectedId(1);c.type.setEnabled(false);}addAndMakeVisible(c.type);for(int j=0;j<3;++j){auto& s=c.slider[j];slider(s,j==0?"Gain":j==1?"Frequency":"Q",j==0?" dB":j==1?" Hz":"",j==0?0:j==1?std::array<double,4>{100,500,2000,10000}[i]:.707);c.a[j]=std::make_unique<SA>(p.params,EQ::id(i,ids[j]),s);}}
  addAndMakeVisible(eqTab);addAndMakeVisible(stripTab);addChildComponent(stripPanel);
@@ -245,12 +267,12 @@ public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x),stripPanel(x
  setSize(690,415);showStrip(false);startTimerHz(15);}
  void showStrip(bool show){stripShown=show;eqTab.setToggleState(!show,dontSendNotification);stripTab.setToggleState(show,dontSendNotification);stripPanel.setVisible(show);graph.setVisible(!show);
  for(auto* b:std::array<ToggleButton*,5>{{&master,&preOn,&hcOn,&lcOn,&phase}})b->setVisible(!show);
- for(auto& sl:preSlider)sl.setVisible(!show);for(auto& c:controls){c.on.setVisible(!show);c.type.setVisible(!show);for(auto& sl:c.slider)sl.setVisible(!show);}repaint();}
+ for(auto& sl:preSlider)sl.setVisible(!show);for(auto& cb:slopeBox)cb.setVisible(!show);for(auto& c:controls){c.on.setVisible(!show);c.type.setVisible(!show);for(auto& sl:c.slider)sl.setVisible(!show);}repaint();}
  ~Editor()override{stopTimer();setLookAndFeel(nullptr);}
- void timerCallback()override{phase.setButtonText(phase.getToggleState()?"Phase 180°":"Phase 0°");bool pre=preOn.getToggleState();hcOn.setEnabled(pre);lcOn.setEnabled(pre);phase.setEnabled(pre);for(int j=0;j<3;++j)preSlider[j].setEnabled(pre);for(int i=0;i<4;++i){auto type=p.band(i).type;controls[i].slider[0].setEnabled(type!=ceq::Type::HighPass&&type!=ceq::Type::LowPass);}}
+ void timerCallback()override{phase.setButtonText(phase.getToggleState()?"Phase 180°":"Phase 0°");bool pre=preOn.getToggleState();hcOn.setEnabled(pre);lcOn.setEnabled(pre);phase.setEnabled(pre);for(int j=0;j<3;++j)preSlider[j].setEnabled(pre);for(auto& cb:slopeBox)cb.setEnabled(pre);for(int i=0;i<4;++i){auto type=p.band(i).type;controls[i].slider[0].setEnabled(type!=ceq::Type::HighPass&&type!=ceq::Type::LowPass);}}
  void resized()override{
  eqTab.setBounds(7,4,100,24);stripTab.setBounds(110,4,116,24);stripPanel.setBounds(5,32,getWidth()-10,getHeight()-37);
- graph.setBounds(7,36,getWidth()-14,258);master.setBounds(getWidth()-26,35,21,19);int x=10;preOn.setBounds(x,300,116,22);hcOn.setBounds(x+3,324,35,22);lcOn.setBounds(x+3,348,35,22);preSlider[0].setBounds(x+39,324,84,22);preSlider[1].setBounds(x+39,348,84,22);preSlider[2].setBounds(x+39,372,84,20);phase.setBounds(x+3,393,120,17);
+ graph.setBounds(7,36,getWidth()-14,258);master.setBounds(getWidth()-26,35,21,19);int x=10;preOn.setBounds(x,300,116,22);hcOn.setBounds(x+3,324,35,22);lcOn.setBounds(x+3,348,35,22);preSlider[0].setBounds(x+39,324,45,22);preSlider[1].setBounds(x+39,348,45,22);slopeBox[0].setBounds(x+85,324,40,22);slopeBox[1].setBounds(x+85,348,40,22);preSlider[2].setBounds(x+39,372,84,20);phase.setBounds(x+3,393,120,17);
  for(int i=0;i<4;++i){x=145+i*134;auto& c=controls[i];c.on.setBounds(x,300,73,22);c.type.setBounds(x+74,302,53,18);for(int j=0;j<3;++j)c.slider[j].setBounds(x+4,324+j*26,120,24);}}
  void paint(Graphics& g)override{g.fillAll(panel);g.setColour(Colour(83,93,100));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.f),4,1.2f);if(stripShown){g.setColour(muted);g.setFont(10.5f);g.drawText("Drag module headers to reorder  |  PRE remains first",235,4,getWidth()-242,24,Justification::centredRight);return;}for(int i=0;i<5;++i){int x=i==0?7:142+(i-1)*134;g.setColour(Colour(45,54,60));g.fillRoundedRectangle(float(x),297,131,114,2);g.setColour(Colour(75,87,94));g.drawRoundedRectangle(float(x),297,131,114,2,.8f);}g.setColour(ink);g.setFont(11.f);g.drawText("Gain",13,372,33,20,Justification::centredLeft);}
 
@@ -267,7 +289,7 @@ static void toggleModule(EQ& p,int module){
 }
 static strip_embed::Snapshot embeddedSnapshot(EQ& p,int dragging){
  strip_embed::Snapshot s;s.page=p.rackPage();s.dragging=dragging;s.order=p.order();
- s.eq.coeffs=p.coeffs();s.eq.enabled=p.enabled();s.eq.sr=p.sampleRate();s.eq.preFiltersActive=p.pre("preOn")>.5f&&(p.pre("preLCOn")>.5f||p.pre("preHCOn")>.5f);
+ auto coeff=p.coeffs();std::copy_n(coeff.begin(),6,s.eq.coeffs.begin());std::copy_n(coeff.begin()+6,6,s.eq.extraPre.begin());s.eq.enabled=p.enabled();s.eq.sr=p.sampleRate();s.eq.preFiltersActive=p.pre("preOn")>.5f&&(p.pre("preLCOn")>.5f||p.pre("preHCOn")>.5f);
  for(int i=0;i<4;++i)s.eq.bands[i]=p.band(i);
  for(int m=0;m<ddstrip::Count;++m){auto& dest=s.modules[m];const auto& info=stripui::info[m];dest.name=info.name;dest.colour=info.colour;dest.enabled=p.pre(info.enabled)>.5f;dest.gr=p.gr(m);dest.count=info.count;
  for(int j=0;j<info.count;++j){auto& v=dest.params[j];const auto& spec=info.specs[j];v.label=spec.label;v.unit=spec.unit;v.value=p.pre(spec.id);v.integer=spec.step>=1.f;if(auto* prm=p.params.getParameter(spec.id))v.normal=prm->getValue();}}
