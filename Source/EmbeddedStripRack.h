@@ -14,10 +14,12 @@ inline int validPage(int page){return processorPage(page)||page==orderPage?page:
 struct Layout{
  int w,h,graphH,columns,tabRows,tabH,header,detailHead,top,count;
  Layout(int width,int height,int page=ddstrip::Comp,int n=ddstrip::Count)
- :w(std::max(0,width)),h(std::max(0,height)),graphH(h*2/5),columns(w>=128?6:3),tabRows(6/columns),
+ :w(std::max(0,width)),h(std::max(0,height)),graphH(std::min(h*2/5,(w*4+2)/5)),columns(w>=128?6:3),tabRows(6/columns),
  tabH(std::min(15,std::max(0,std::min(std::max(7,h/12),(h-graphH)/(tabRows+2))))),
  header(graphH+tabRows*tabH),detailHead(std::min(h-header,std::min(17,std::max(0,(h-header)/4)))),top(header+detailHead),count(std::max(1,n)){
   if(h>0&&graphH==0)graphH=1;
+  // N8 reference: approximately 74 x 60 pixels (5:4 width:height).
+  // Scale with channel width; cap at 40% of host height to reserve lower controls.
   // Tiny host rectangles still retain a graph; controls progressively collapse.
   header=std::min(h,graphH+tabRows*tabH);
   detailHead=std::min(h-header,detailHead);top=header+detailHead;

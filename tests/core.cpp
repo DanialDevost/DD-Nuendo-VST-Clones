@@ -31,7 +31,7 @@ static void testRack(){
    s.page=page;std::vector<Pixel> a(stride*h,sentinel),b(stride*h,sentinel),c(stride*h,sentinel);
    Bitmap x{a.data(),w,h,stride,false},y{b.data(),w,h,stride,true},z{c.data()+(h-1)*stride,w,h,-stride,false};
    check(paint(x,s));check(paint(y,s));check(paint(z,s));Layout l(w,h,page,page==orderPage?ddstrip::Count:counts[page]);
-   check(l.graph().h>0);check(l.graph().h<=h);
+   check(l.graph().h>0);check(l.graph().h<=h);check(l.graph().h==std::max(1,std::min(h*2/5,(w*4+2)/5)));
    for(int i=0;i<6;++i){auto tab=l.tab(i);if(tab.w>0&&tab.h>0)check(l.pageAt(tab.x+tab.w/2,tab.y+tab.h/2)==pages[i]);}
    for(int i=0;i<l.count;++i){auto row=l.row(i);if(row.h>0)check(l.slot(w/2,row.y+row.h/2)==i);}
    check(l.pageAt(w/2,0)==-2);check(l.slot(w/2,0)==-1);
@@ -43,6 +43,7 @@ static void testRack(){
   }
  }
  s.page=orderPage;std::vector<Pixel> pix(72*240);Bitmap b{pix.data(),72,240,72,false};check(paint(b,s));auto before=pix;s.order=ddstrip::move(s.order,0,5);check(paint(b,s));check(before!=pix);Layout l(72,240,orderPage);check(std::equal(before.begin(),before.begin()+72*l.graph().h,pix.begin()));
+ check(Layout(74,240).graph().h==59);check(Layout(74,360).graph().h==59);check(Layout(100,300).graph().h==80);
  check(validPage(ddstrip::Eq)==ddstrip::Comp);check(validPage(99)==ddstrip::Comp);
  std::cout<<"PASS: always-visible EQ, all six lower pages, hit layout, stride and reorder rendering\n";
 }
