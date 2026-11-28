@@ -54,7 +54,9 @@ private:
  juce::RangedAudioParameter* adjusting=nullptr;
  void endInteraction();
 };
-class EQ final : public AudioProcessor {
+class MeterParam final : public AudioParameterFloat {
+public: MeterParam(const char* id,const char* name,float range):AudioParameterFloat(ParameterID{id,1},name,NormalisableRange<float>(0,range),0){} bool isAutomatable() const override{return false;} };
+class EQ final : public AudioProcessor, private Timer {
 public:
  static String id(int i,const char* suffix){return "b"+String(i+1)+suffix;}
  static AudioProcessorValueTreeState::ParameterLayout layout(){AudioProcessorValueTreeState::ParameterLayout l;
@@ -77,9 +79,15 @@ public:
  l.add(std::make_unique<AudioParameterBool>(ParameterID{"prePhase",1},"Pre Polarity Invert",false));
  // Append strip parameters after the original EQ/Pre parameter IDs.
  for(int m=0;m<ddstrip::Count;++m){const auto& mi=stripui::info[m];if(m!=ddstrip::Eq)l.add(std::make_unique<AudioParameterBool>(ParameterID{mi.enabled,1},String(mi.title)+" Enabled",false));for(int j=0;j<mi.count;++j){const auto& v=mi.specs[j];l.add(std::make_unique<AudioParameterFloat>(ParameterID{v.id,1},String(mi.name)+" "+v.label,NormalisableRange<float>(v.min,v.max,v.step,v.skew),v.def));}}
+ l.add(std::make_unique<MeterParam>("gateGR","Gate Gain Reduction",80));
+ l.add(std::make_unique<MeterParam>("compGR","Comp Gain Reduction",24));
+ l.add(std::make_unique<MeterParam>("deGR","De-Esser Gain Reduction",24));
+ l.add(std::make_unique<MeterParam>("limitGR","Limiter Gain Reduction",24));
  return l;}
  AudioProcessorValueTreeState params{*this,nullptr,"ChannelStripState",layout()};
- EQ():AudioProcessor(BusesProperties().withInput("Input",AudioChannelSet::stereo(),true).withOutput("Output",AudioChannelSet::stereo(),true)),embed(*this){global=params.getRawParameterValue("eqOn");for(int i=0;i<4;++i){on[i]=params.getRawParameterValue(id(i,"on"));hz[i]=params.getRawParameterValue(id(i,"hz"));db[i]=params.getRawParameterValue(id(i,"db"));q[i]=params.getRawParameterValue(id(i,"q"));type[i]=(i==0||i==3)?params.getRawParameterValue(id(i,"type")):nullptr;}}
+ EQ():AudioProcessor(BusesProperties().withInput("Input",AudioChannelSet::stereo(),true).withOutput("Output",AudioChannelSet::stereo(),true)),embed(*this){global=params.getRawParameterValue("eqOn");for(int i=0;i<4;++i){on[i]=params.getRawParameterValue(id(i,"on"));hz[i]=params.getRawParameterValue(id(i,"hz"));db[i]=params.getRawParameterValue(id(i,"db"));q[i]=params.getRawParameterValue(id(i,"q"));type[i]=(i==0||i==3)?params.getRawParameterValue(id(i,"type")):nullptr;}startTimerHz(30);}
+ ~EQ() override {stopTimer();}
+ void timerCallback() override {const char* ids[]={"gateGR","compGR","deGR","limitGR"};const int mods[]={ddstrip::Gate,ddstrip::Comp,ddstrip::Tools,ddstrip::Limit};const char* enables[]={"gateOn","compOn","deOn","limitOn"};for(int i=0;i<4;++i){auto* p=params.getParameter(ids[i]);float v=p->convertTo0to1(pre(enables[i])>.5f?jlimit(0.f,i==0?80.f:24.f,std::abs(gr(mods[i]))):0.f);if(std::abs(p->getValue()-v)>.0001f)p->setValueNotifyingHost(v);}}
  ceq::Band band(int i) const {int t=type[i]?int(type[i]->load()):0;return {on[i]->load()>.5f,hz[i]->load(),db[i]->load(),q[i]->load(),t==0?ceq::Type::Bell:t==1?(i==0?ceq::Type::LowShelf:ceq::Type::HighShelf):(i==0?ceq::Type::HighPass:ceq::Type::LowPass)};}
  bool enabled()const{return global->load()>.5f;}
  double sampleRate() const{return sr.load();}
