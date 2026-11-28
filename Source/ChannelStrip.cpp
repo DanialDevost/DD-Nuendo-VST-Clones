@@ -49,7 +49,7 @@ private:
   Steinberg::tresult PLUGIN_API queryInterface(const Steinberg::TUID id,void** obj) override {if(!obj)return Steinberg::kInvalidArgument; if(std::memcmp(id,iid,sizeof(Steinberg::TUID))==0){*obj=this;addRef();return Steinberg::kResultOk;}*obj=nullptr;return Steinberg::kNoInterface;}
   Steinberg::TPtrInt embed_message(int m,Steinberg::TPtrInt a,Steinberg::TPtrInt b) override{return parent.dispatch(m,a,b);}
  }ui;
- int selected=-1,detail=-1,dragModule=-1,dragFrom=-1,pressX=0,pressY=0;
+ int selected=-1,dragModule=-1,pressX=0,pressY=0;
  float startValue=0.f;
  juce::RangedAudioParameter* adjusting=nullptr;
  void endInteraction();
@@ -85,8 +85,8 @@ public:
  double sampleRate() const{return sr.load();}
  float pre(const char* key)const{return params.getRawParameterValue(key)->load();}
  std::array<ceq::Coeff,6> coeffs()const{std::array<ceq::Coeff,6> c{};if(pre("preOn")>.5f){c[0]=ceq::design({pre("preLCOn")>.5f,pre("preLC"),0,.70710678,ceq::Type::HighPass},sampleRate());c[1]=ceq::design({pre("preHCOn")>.5f,pre("preHC"),0,.70710678,ceq::Type::LowPass},sampleRate());}if(enabled())for(int i=0;i<4;++i)c[i+2]=ceq::design(band(i),sampleRate());return c;}
- bool rackView()const{return embeddedRack.load();}
- void setRackView(bool show){if(embeddedRack.exchange(show)!=show)updateHostDisplay();}
+ int rackPage()const{return strip_embed::validPage(embeddedPage.load());}
+ void setRackPage(int page){page=strip_embed::validPage(page);if(embeddedPage.exchange(page)!=page)updateHostDisplay();}
  ddstrip::Order order()const{return ddstrip::unpack(orderCode.load());}
  void moveModule(int from,int to){if(from==to)return;orderCode.store(ddstrip::pack(ddstrip::move(order(),from,to)));updateHostDisplay();}
  float gr(int m)const{return meters[m].load();}
@@ -126,10 +126,10 @@ public:
  int getNumPrograms()override{return 1;}int getCurrentProgram()override{return 0;}void setCurrentProgram(int)override{}const String getProgramName(int)override{return "Default";}void changeProgramName(int,const String&)override{}
  bool hasEditor()const override{return true;}AudioProcessorEditor* createEditor()override;
  VST3ClientExtensions* getVST3ClientExtensions()override{return &embed;}
- void getStateInformation(MemoryBlock& b)override{auto stateCopy=params.copyState();stateCopy.setProperty("stripOrder",orderCode.load(),nullptr);stateCopy.setProperty("embeddedRack",rackView(),nullptr);if(auto x=stateCopy.createXml())copyXmlToBinary(*x,b);}
- void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n);x&&x->hasTagName(params.state.getType())){auto v=ValueTree::fromXml(*x);orderCode.store(ddstrip::pack(ddstrip::unpack(int(v.getProperty("stripOrder",ddstrip::pack(ddstrip::defaultOrder))))));embeddedRack.store(bool(v.getProperty("embeddedRack",true)));params.replaceState(v);}}
+ void getStateInformation(MemoryBlock& b)override{auto stateCopy=params.copyState();stateCopy.setProperty("stripOrder",orderCode.load(),nullptr);stateCopy.setProperty("embeddedPage",rackPage(),nullptr);if(auto x=stateCopy.createXml())copyXmlToBinary(*x,b);}
+ void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n);x&&x->hasTagName(params.state.getType())){auto v=ValueTree::fromXml(*x);orderCode.store(ddstrip::pack(ddstrip::unpack(int(v.getProperty("stripOrder",ddstrip::pack(ddstrip::defaultOrder))))));embeddedPage.store(strip_embed::validPage(int(v.getProperty("embeddedPage",ddstrip::Comp))));params.replaceState(v);}}
 private:
- std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};double preLevel=1.;std::array<ceq::Coeff,6> current{};std::array<std::array<ceq::State,16>,6> state{};ddstrip::Engine strip;std::atomic<bool> embeddedRack{true};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
+ std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};double preLevel=1.;std::array<ceq::Coeff,6> current{};std::array<std::array<ceq::State,16>,6> state{};ddstrip::Engine strip;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
 };
 // Original vector artwork inspired by the N8 Channel Settings reference.
 static const Colour panel(52,57,63), graphBG(17,21,24), ink(187,197,205), accent(62,126,49), muted(103,118,128), yellow(224,212,95);
@@ -251,14 +251,14 @@ AudioProcessorEditor* EQ::createEditor(){return new Editor(*this);}
 void Embedded::endInteraction(){
  if(selected>=0)owner.gesture(selected,false);
  if(adjusting)adjusting->endChangeGesture();
- selected=-1;adjusting=nullptr;dragModule=-1;dragFrom=-1;
+ selected=-1;adjusting=nullptr;dragModule=-1;
 }
 static void toggleModule(EQ& p,int module){
  if(module<0||module>=ddstrip::Count)return;
  if(auto* param=p.params.getParameter(stripui::info[module].enabled)){param->beginChangeGesture();param->setValueNotifyingHost(param->getValue()>.5f?0.f:1.f);param->endChangeGesture();}
 }
-static strip_embed::Snapshot embeddedSnapshot(EQ& p,int detail,int dragging){
- strip_embed::Snapshot s;s.rack=p.rackView();s.detail=detail;s.dragging=dragging;s.order=p.order();
+static strip_embed::Snapshot embeddedSnapshot(EQ& p,int dragging){
+ strip_embed::Snapshot s;s.page=p.rackPage();s.dragging=dragging;s.order=p.order();
  s.eq.coeffs=p.coeffs();s.eq.enabled=p.enabled();s.eq.sr=p.sampleRate();s.eq.preFiltersActive=p.pre("preOn")>.5f&&(p.pre("preLCOn")>.5f||p.pre("preHCOn")>.5f);
  for(int i=0;i<4;++i)s.eq.bands[i]=p.band(i);
  for(int m=0;m<ddstrip::Count;++m){auto& dest=s.modules[m];const auto& info=stripui::info[m];dest.name=info.name;dest.colour=info.colour;dest.enabled=p.pre(info.enabled)>.5f;dest.gr=p.gr(m);dest.count=info.count;
@@ -270,42 +270,43 @@ Steinberg::TPtrInt Embedded::dispatch(int m,Steinberg::TPtrInt a,Steinberg::TPtr
  case REAPER_FXEMBED_WM_IS_SUPPORTED:return 1;
  case REAPER_FXEMBED_WM_GETMINMAXINFO:{
   auto* h=reinterpret_cast<reaper::REAPER_FXEMBED_SizeHints*>(b);if(!h)return 0;
-  h->preferred_aspect=1<<15;h->minimum_aspect=1<<14;h->min_width=24;h->min_height=18;h->max_width=2048;h->max_height=900;return 1;}
+  h->preferred_aspect=(1<<16)/3;h->minimum_aspect=1<<14;h->min_width=24;h->min_height=18;h->max_width=2048;h->max_height=900;return 1;}
  case REAPER_FXEMBED_WM_CREATE:return 1;
- case REAPER_FXEMBED_WM_DESTROY:endInteraction();detail=-1;return 0;
+ case REAPER_FXEMBED_WM_DESTROY:endInteraction();return 0;
  case REAPER_FXEMBED_WM_PAINT:{
   auto* h=reinterpret_cast<reaper::REAPER_FXEMBED_IBitmap*>(a);if(!h)return 0;
   const ceq_embed::Bitmap bmp{h->getBits(),h->getWidth(),h->getHeight(),h->getRowSpan(),h->isFlipped()};
-  return strip_embed::paint(bmp,embeddedSnapshot(owner,detail,dragModule))?1:0;}
+  return strip_embed::paint(bmp,embeddedSnapshot(owner,dragModule))?1:0;}
  case REAPER_FXEMBED_WM_LBUTTONDOWN:case REAPER_FXEMBED_WM_LBUTTONUP:case REAPER_FXEMBED_WM_LBUTTONDBLCLK:case REAPER_FXEMBED_WM_MOUSEMOVE:{
   auto* d=reinterpret_cast<reaper::REAPER_FXEMBED_DrawInfo*>(b);if(!d)return 0;
-  int x=d->mouse_x,y=d->mouse_y;bool rack=owner.rackView();
-  int moduleDetail=rack&&detail>=0&&detail<ddstrip::Count&&detail!=ddstrip::Eq?detail:-1;
-  strip_embed::Layout l(d->width,d->height,moduleDetail,moduleDetail>=0?stripui::info[moduleDetail].count:ddstrip::Count);
+  const int x=d->mouse_x,y=d->mouse_y,page=owner.rackPage();const bool order=page==strip_embed::orderPage;
+  strip_embed::Layout l(d->width,d->height,page,order?ddstrip::Count:stripui::info[page].count);
+  const auto g=l.graph();const auto plot=ceq_embed::plot(g.w,g.h);
+  const auto r=Rectangle<float>(float(g.x+plot.left),float(g.y+plot.top),float(plot.right-plot.left),float(plot.bottom-plot.top));
   if(m==REAPER_FXEMBED_WM_LBUTTONUP){
-   if(dragModule>=0&&std::abs(y-pressY)>3&&l.h>l.top){int from=-1;auto order=owner.order();for(int i=0;i<ddstrip::Count;++i)if(order[i]==dragModule)from=i;
+   if(order&&dragModule>=0&&std::abs(y-pressY)>3&&l.h>l.top){int from=-1;auto path=owner.order();for(int i=0;i<ddstrip::Count;++i)if(path[i]==dragModule)from=i;
     int to=l.slot(jlimit(0,std::max(0,l.w-1),x),jlimit(l.top,l.h-1,y));if(from>=0&&to>=0)owner.moveModule(from,to);}
    endInteraction();return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;
   }
   if(m==REAPER_FXEMBED_WM_MOUSEMOVE){
    if(adjusting){adjusting->setValueNotifyingHost(jlimit(0.f,1.f,startValue+float((x-pressX)-(y-pressY))/150.f));return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
-   if(!rack&&selected>=0){auto g=l.graph();auto plot=ceq_embed::plot(g.w,g.h);float w=float(plot.right-plot.left),h=float(plot.bottom-plot.top);if(w>0&&h>0)owner.move(selected,(x-g.x-plot.left)/w,(y-g.y-plot.top)/h);return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
+   if(selected>=0&&!r.isEmpty()){owner.move(selected,(x-r.getX())/r.getWidth(),(y-r.getY())/r.getHeight());return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
    return dragModule>=0?REAPER_FXEMBED_RETNOTIFY_INVALIDATE:0;
   }
   const bool dbl=m==REAPER_FXEMBED_WM_LBUTTONDBLCLK;
   if(!dbl){endInteraction();pressX=x;pressY=y;}
-  if(l.tab(false).contains(x,y)||l.tab(true).contains(x,y)){if(!dbl){owner.setRackView(l.tab(true).contains(x,y));detail=-1;}return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
-  if(!rack){auto g=l.graph();auto plot=ceq_embed::plot(g.w,g.h);auto r=Rectangle<float>(float(g.x+plot.left),float(g.y+plot.top),float(plot.right-plot.left),float(plot.bottom-plot.top));if(r.isEmpty()||!g.contains(x,y))return 0;
-   int i=nearest(owner,Point<float>(float(x),float(y)),r);if(dbl){endInteraction();if(i>=0)owner.toggle(i);}else{selected=i;owner.gesture(selected,true);}return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
-  if(moduleDetail>=0&&l.detailTitle().contains(x,y)){if(!dbl){if(x<strip_embed::Layout::lampWidth(l.w))toggleModule(owner,moduleDetail);else detail=-1;}return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
-  int slot=l.slot(x,y);if(slot<0)return 0;
-  int module=moduleDetail>=0?moduleDetail:owner.order()[slot];const auto& info=stripui::info[module];int parameter=-1;
-  if(moduleDetail>=0)parameter=slot;
-  else if(x<strip_embed::Layout::lampWidth(l.w)){if(!dbl)toggleModule(owner,module);return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
-  else if(x>=l.w-strip_embed::Layout::gripWidth(l.w)){if(!dbl){dragModule=module;dragFrom=slot;}return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
-  else if(strip_embed::Layout::hasValue(l.w)&&info.count>0&&x>=strip_embed::Layout::valueX(l.w))parameter=0;
-  else{if(!dbl){if(module==ddstrip::Eq){owner.setRackView(false);detail=-1;}else detail=module;}return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
-  if(parameter>=0&&parameter<info.count){auto* p=owner.params.getParameter(info.specs[parameter].id);if(p){if(dbl){endInteraction();p->beginChangeGesture();p->setValueNotifyingHost(p->getDefaultValue());p->endChangeGesture();}else{adjusting=p;startValue=p->getValue();p->beginChangeGesture();}}return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
+  // Graph hit testing is independent of which lower page is selected.
+  if(g.contains(x,y)){if(r.isEmpty())return 0;int i=nearest(owner,Point<float>(float(x),float(y)),r);if(dbl){endInteraction();if(i>=0)owner.toggle(i);}else{selected=i;owner.gesture(selected,true);}return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
+  int tab=l.pageAt(x,y);if(tab!=-2){if(!dbl)owner.setRackPage(tab);return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
+  if(l.detailTitle().contains(x,y)){if(!order&&!dbl&&x<strip_embed::Layout::lampWidth(l.w))toggleModule(owner,page);return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
+  const int slot=l.slot(x,y);if(slot<0)return 0;
+  if(order){const int module=owner.order()[slot];
+   if(x<strip_embed::Layout::lampWidth(l.w)){if(!dbl)toggleModule(owner,module);}
+   else if(!dbl){dragModule=module;}
+   return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;
+  }
+  const auto& info=stripui::info[page];
+  if(slot<info.count){auto* p=owner.params.getParameter(info.specs[slot].id);if(p){if(dbl){endInteraction();p->beginChangeGesture();p->setValueNotifyingHost(p->getDefaultValue());p->endChangeGesture();}else{adjusting=p;startValue=p->getValue();p->beginChangeGesture();}}return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
   return 0;
  }
  default:return 0;
