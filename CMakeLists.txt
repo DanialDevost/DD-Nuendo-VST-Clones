@@ -46,3 +46,8 @@ juce_generate_juce_header(ControlRoom)
 target_sources(ControlRoom PRIVATE Source/ControlRoom.cpp)
 target_compile_definitions(ControlRoom PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(ControlRoom PRIVATE juce::juce_audio_utils juce::juce_audio_processors_headless PUBLIC juce::juce_recommended_config_flags)
+
+# Keep Windows source and execution character sets consistent for UI labels.
+if(MSVC)
+  target_compile_options(ControlRoom PRIVATE /utf-8)
+endif()
