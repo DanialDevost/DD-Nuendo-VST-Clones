@@ -38,5 +38,26 @@ int main(){
  for(int o=0;o<N;++o)for(int i=0;i<N;++i)check(near(m[o][i],o<12&&i==96+o?.5f:0.f),"Auto preserves native routing");
  check(effectiveSource(4,1,false)==4&&effectiveSource(4,0,false)==4,"Dropdown does not change mix audition");
  check(effectiveSource(4,1,true)==8&&effectiveSource(4,0,true)==7&&effectiveSource(4,1,false)==4,"External audition and return to last mix");
+ // Physical speaker audition follows the selected downmix.
+ m={};patchSolo(m,0,SevenOneFour,0,Auto,1.f,roleBit(C)|roleBit(LFE),false,NormalListen);
+ for(int o=0;o<N;++o)for(int i=0;i<N;++i)check(near(m[o][i],(o==2||o==3)&&o==i?1.f:0.f),"Physical C and LFE only");
+ m={};patchSolo(m,0,SevenOneFour,0,Stereo,1.f,roleBit(L),false,NormalListen);
+ check(near(m[0][2],.70710678f)&&near(m[1][2],0.f),"Output solo after downmix");
+ m={};patchSolo(m,0,SevenOneFour,2,Auto,1.f,roleBit(Ls),true,NormalListen);
+ for(int o=0;o<N;++o)for(int i=0;i<N;++i)check(near(m[o][i],o==20&&i==4?.70710678f:0.f),"Source solo before downmix on stereo monitors");
+ m={};patchSolo(m,0,SevenOneFour,0,Auto,1.f,roleBit(Ls)|roleBit(Rs),true,CenterListen);
+ for(int o=0;o<N;++o)for(int i=0;i<N;++i)check(near(m[o][i],o==2&&(i==4||i==5)?.5f:0.f),"Source solo routed to center");
+ m={};patchSolo(m,0,SevenOneFour,3,Auto,1.f,roleBit(Ls),true,CenterListen);
+ check(near(m[22][4],1.f)&&near(m[23][4],1.f),"Center audition phantom fallback");
+ m={};patchSolo(m,0,SevenOneFour,1,Auto,1.f,groupMask(SurroundGroup),false,FrontListen);
+ check(near(m[12][4],.5f)&&near(m[12][6],.5f)&&near(m[13][5],.5f)&&near(m[13][7],.5f),"Surround to front same-side fold");
+ for(int o=14;o<N;++o)for(int i=0;i<N;++i)check(near(m[o][i],0.f),"Front audition output restriction");
+ m={};patch(m,122,Stereo,26,Stereo,.25f);patch(m,124,Stereo,28,Stereo,.5f);patch(m,120,Stereo,24,Stereo,.1f);
+ patchSolo(m,0,SevenOneFour,0,Auto,1.f,roleBit(Tfl),false,NormalListen);
+ check(near(m[26][122],.25f)&&near(m[28][124],.5f)&&near(m[24][120],.1f),"Solo leaves headphones and cue rows untouched");
+ m={};patchSolo(m,0,SevenOneFour,0,Auto,.5f,0,false,NormalListen);
+ for(int o=0;o<N;++o)for(int i=0;i<N;++i)check(near(m[o][i],o<12&&o==i?.5f:0.f),"Clear solo restores full monitor");
+ check((layoutMask(Stereo)&groupMask(HeightGroup))==0,"Stereo lacks height group");
+ check((layoutMask(SevenOneFour)&groupMask(HeightGroup))==(roleBit(Tfl)|roleBit(Tfr)|roleBit(Trl)|roleBit(Trr)),"7.1.4 height group");
  return errors?1:0;
 }
