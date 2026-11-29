@@ -11,7 +11,30 @@ constexpr int banks=8, width=16, channels=banks*width;
 constexpr float ceiling=0.25118864f; // -12 dBFS sample-peak diagnostic guard
 using Routes=std::array<std::array<std::atomic<bool>,channels>,channels>;
 
-class ControlRoom final : public AudioProcessor {
+// Control-only parameters use the existing atomics directly; no second
+// state store and no project-track automation. UI changes are published
+// from a message-thread timer for host/remote readback.
+class RemoteParam final:public AudioProcessorParameterWithID {
+ std::function<float()> read;
+ std::function<void(float)> write;
+ std::function<String(float)> display;
+ int steps;float initial;
+public:
+ RemoteParam(const String& id,const String& name,int count,float def,std::function<float()> r,std::function<void(float)> w,std::function<String(float)> d={})
+ :AudioProcessorParameterWithID(ParameterID{id,1},name),read(std::move(r)),write(std::move(w)),display(std::move(d)),steps(count),initial(def){}
+ float getValue()const override{return jlimit(0.f,1.f,read());}
+ void setValue(float v)override{if(write&&std::isfinite(v))write(jlimit(0.f,1.f,v));}
+ float getDefaultValue()const override{return initial;}
+ String getLabel()const override{return {};}
+ int getNumSteps()const override{return steps>1?steps:AudioProcessorParameter::getDefaultNumParameterSteps();}
+ bool isDiscrete()const override{return steps>1;}
+ bool isBoolean()const override{return steps==2;}
+ bool isAutomatable()const override{return false;}
+ String getText(float v,int len)const override{auto t=display?display(v):String(v,3);return len>0?t.substring(0,len):t;}
+ float getValueForText(const String& t)const override{return jlimit(0.f,1.f,t.getFloatValue());}
+ float last=-1.f;
+};
+class ControlRoom final : public AudioProcessor, private Timer {
  static BusesProperties buses() {
   BusesProperties b;
   for(int k=0;k<banks;++k) {
@@ -33,6 +56,7 @@ class ControlRoom final : public AudioProcessor {
  cr::Matrix target{};
  int activeMonitor=0;
  bool lastDiagnostic=false;
+ std::vector<RemoteParam*> remote;
 public:
  Routes routes{};
  std::atomic<bool> diagnostic{false},dim{false},reference{false},talk{false};
@@ -62,6 +86,53 @@ public:
  std::atomic<bool> soloSource{false};
  std::atomic<int> soloListen{cr::NormalListen};
  void clearSolo(){speakerSolo.store(0);soloListen.store(cr::NormalListen);}
+ void chooseMix(int i){i=std::clamp(i,0,6);if(mainSource.load()!=i||externalActive.load())clearSolo();mainSource.store(i);externalActive.store(false);}
+ void chooseExternal(int i){i=std::clamp(i,0,1);if(externalActive.load()&&external.load()!=i)clearSolo();external.store(i);}
+ void chooseExternalMode(bool on){if(externalActive.load()!=on)clearSolo();externalActive.store(on);}
+ void chooseMonitor(int i){i=std::clamp(i,0,3);if(monitor.load()!=i)clearSolo();monitor.store(i);}
+ void chooseSoloDomain(bool on){if(soloSource.load()!=on)clearSolo();soloSource.store(on);}
+ void publishRemote(){
+  for(auto* p:remote){const float v=p->getValue();if(v!=p->last){p->last=v;p->sendValueChangedMessageToListeners(v);}}
+ }
+ void timerCallback()override{publishRemote();}
+ void installRemote(){
+  using Read=std::function<float()>;using Write=std::function<void(float)>;using Display=std::function<String(float)>;
+  auto add=[&](String id,String name,int n,float def,Read read,Write write,Display display={}){
+   auto* p=new RemoteParam(id,name,n,def,std::move(read),std::move(write),std::move(display));addParameter(p);remote.push_back(p);
+  };
+  auto boolParam=[&](String id,String name,std::atomic<bool>& a){
+   auto* ptr=&a;add(id,name,2,0,[ptr]{return ptr->load()?1.f:0.f;},[ptr](float v){ptr->store(v>=.5f);},[](float v){return v>=.5f?"On":"Off";});
+  };
+  auto choice=[&](String id,String name,int n,int def,std::function<int()> read,std::function<void(int)> write,std::function<String(int)> text){
+   add(id,name,n,float(def)/float(n-1),[read,n]{return float(read())/float(n-1);},[write,n](float v){if(write)write(roundToInt(v*(n-1)));},[text,n](float v){return text(roundToInt(v*(n-1)));});
+  };
+  const char* names[]={"Main","Phones","Cue 1","Cue 2"};
+  for(int i=0;i<4;++i){
+   add("cr_level"+String(i),"CR "+String(names[i])+" Level",0,.625f,[this,i]{return (levels[i].load()+80.f)/80.f;},[this,i](float v){levels[i].store(v*80.f-80.f);},[](float v){return String(v*80.f-80.f,1)+" dB";});
+   boolParam("cr_mute"+String(i),"CR "+String(names[i])+" Mute",muted[i]);
+  }
+  boolParam("cr_dim","CR Dim",dim);boolParam("cr_ref","CR Reference",reference);
+  add("cr_arm","CR Output Enable",2,0,[this]{return armed.load()&&!diagnostic.load()?1.f:0.f;},[this](float v){if(!diagnostic.load())armed.store(v>=.5f);},[](float v){return v>=.5f?"Enabled":"Muted";});
+  choice("cr_mix","CR Mix Source",7,0,[this]{return mainSource.load();},[this](int v){chooseMix(v);},[this](int v){return sourceName(v);});
+  choice("cr_external","CR External Source",2,0,[this]{return external.load();},[this](int v){chooseExternal(v);},[this](int v){return sourceName(7+v);});
+  choice("cr_ext_mode","CR External Active",2,0,[this]{return int(externalActive.load());},[this](int v){chooseExternalMode(v!=0);},[](int v){return v?"Ext":"Mix";});
+  choice("cr_monitor","CR Monitor",4,0,[this]{return monitor.load();},[this](int v){chooseMonitor(v);},[](int v){return String::charToString('A'+v)+" "+cr::formatNames[cr::monitorFormats[v]];});
+  choice("cr_preset","CR Downmix Slot",4,0,[this]{return presetSlot[monitor.load()].load();},[this](int v){selectPreset(monitor.load(),v);},[this](int v){int p=presets[monitor.load()][v].load();return p==cr::Unused?String("Unused"):p==cr::Auto?String("Auto / Native"):String(cr::formatNames[p]);});
+  for(int i=0;i<4;++i)choice("cr_preset_format"+String(i),"CR Downmix "+String(i+1)+" Format",cr::FormatCount+2,cr::defaultPreset(0,i)+2,[this,i]{return presets[monitor.load()][i].load()+2;},{},[](int v){return v==0?String("Unused"):v==1?String("Auto / Native"):String(cr::formatNames[v-2]);});
+  for(int i=0;i<3;++i){
+   choice("cr_src"+String(i),"CR "+String(names[i+1])+" Source",12,i==0?0:9+i,[this,i]{return source[i].load()+1;},[this,i](int v){source[i].store(v-1);},[this](int v){return v?sourceName(v-1):String("Follow Main");});
+   boolParam("cr_tb"+String(i),"CR "+String(names[i+1])+" Talkback",tbTo[i]);
+  }
+  // Talkback remains momentary at the controller; never persisted.
+  boolParam("cr_talk","CR Talkback",talk);
+  choice("cr_solo_domain","CR Solo Source",2,0,[this]{return int(soloSource.load());},[this](int v){chooseSoloDomain(v!=0);},[](int v){return v?"Source":"Speakers";});
+  choice("cr_solo_mask","CR Solo Mask",65536,0,[this]{return int(validSolo());},[this](int v){unsigned mask=unsigned(v)&cr::layoutMask(soloFormat());soloListen.store(cr::NormalListen);speakerSolo.store(mask);},[](int v){return String(v);});
+  choice("cr_solo_listen","CR Solo Listen",3,0,[this]{return soloListen.load();},[this](int v){soloListen.store(validSolo()?v:cr::NormalListen);},[](int v){return v==1?"Center":v==2?"Front":"Normal";});
+  choice("cr_solo_format","CR Solo Format",cr::FormatCount,cr::SevenOneFour,[this]{return soloFormat();},{},[](int v){return String(cr::formatNames[v]);});
+  for(int i=0;i<7;++i)add("cr_mix_name"+String(i),"CR Mix "+String(i+1)+" Name",2,0,[]{return 0.f;},{},[this,i](float){return sourceName(i);});
+  add("cr_link","CR Remote Link",2,1,[this]{return diagnostic.load()?0.f:1.f;},{},[](float v){return v>.5f?"Ready":"Diagnostics";});
+ }
+
  int soloFormat()const{return soloSource.load()?format(listeningSource()):cr::monitorFormats[std::clamp(monitor.load(),0,3)];}
  unsigned validSolo()const{return speakerSolo.load()&cr::layoutMask(soloFormat());}
  void toggleSoloRole(int role,bool exclusive){
@@ -130,7 +201,9 @@ public:
   for(int i=0;i<7;++i){formats[i].store(i==0?cr::SevenOneFour:cr::Stereo);names[i]="Mix "+String(i+1);}
   for(int i=0;i<4;++i){levels[i].store(-30.f);muted[i].store(false);}
   for(int i=0;i<3;++i){source[i].store(i==0?-1:8+i);tbTo[i].store(i!=0);}
+  installRemote();startTimerHz(20);
  }
+ ~ControlRoom()override{stopTimer();}
  const String getName()const override{return "Control Room Diagnostic";}
  bool acceptsMidi()const override{return false;}
  bool producesMidi()const override{return false;}
