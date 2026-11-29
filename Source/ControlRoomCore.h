@@ -85,4 +85,72 @@ inline void patchPreset(Matrix& m,int in,int inf,int monitor,int preset,float le
  for(int j=0;j<logical.n;++j)for(int k=0;k<physical.n;++k)if(logical.role[j]==physical.role[k])
   for(int i=0;i<src.n;++i)m[out+k][in+i]+=fold[j][i]*level;
 }
+enum SoloGroup {LRGroup,FrontGroup,SurroundGroup,LFEGroup,HeightGroup,GroupCount};
+enum SoloListen {NormalListen,CenterListen,FrontListen};
+inline unsigned roleBit(int role){return 1u<<role;}
+inline unsigned layoutMask(int fmt){
+ const auto& l=layouts[std::clamp(fmt,0,int(FormatCount)-1)];unsigned mask=0;
+ for(int j=0;j<l.n;++j)mask|=roleBit(l.role[j]);return mask;
+}
+inline unsigned groupMask(int group){
+ switch(group){
+ case LRGroup:return roleBit(L)|roleBit(R);
+ case FrontGroup:return roleBit(L)|roleBit(R)|roleBit(C)|roleBit(Lw)|roleBit(Rw);
+ case SurroundGroup:return roleBit(Ls)|roleBit(Rs)|roleBit(Lrs)|roleBit(Rrs);
+ case LFEGroup:return roleBit(LFE);
+ case HeightGroup:return roleBit(Tfl)|roleBit(Tfr)|roleBit(Tml)|roleBit(Tmr)|roleBit(Trl)|roleBit(Trr);
+ default:return 0;
+ }
+}
+inline bool leftRole(int role){return role==L||role==Ls||role==Lrs||role==Lw||role==Tfl||role==Tml||role==Trl;}
+inline bool rightRole(int role){return role==R||role==Rs||role==Rrs||role==Rw||role==Tfr||role==Tmr||role==Trr;}
+inline void patchSolo(Matrix& m,int in,int inf,int monitor,int preset,float level,unsigned mask,bool sourceSide,int listen){
+ if(monitor<0||monitor>3)return;
+ inf=std::clamp(inf,0,int(FormatCount)-1);
+ const int phys=monitorFormats[monitor],out=monitorOffsets[monitor];
+ const auto& a=layouts[inf];const auto& b=layouts[phys];
+ const auto& domain=sourceSide?a:b;
+ mask&=layoutMask(sourceSide?inf:phys);
+ if(!mask){patchPreset(m,in,inf,monitor,preset,level);return;}
+ if(listen==NormalListen){
+  patchPreset(m,in,inf,monitor,preset,level);
+  if(sourceSide){
+   for(int j=0;j<b.n;++j)for(int i=0;i<a.n;++i)if(!(mask&roleBit(a.role[i])))m[out+j][in+i]=0;
+  }else{
+   for(int j=0;j<b.n;++j)if(!(mask&roleBit(b.role[j])))m[out+j].fill(0);
+  }
+  return;
+ }
+ // Special audition routes override the downmix only for Main. Conservative
+ // averaging avoids extra gain when several channels feed one speaker.
+ std::array<std::array<float,16>,16> selected{};
+ if(sourceSide){
+  for(int i=0;i<a.n;++i)if(mask&roleBit(a.role[i]))selected[i][i]=level;
+ }else{
+  patchPreset(m,in,inf,monitor,preset,level);
+  for(int j=0;j<b.n;++j){
+   if(mask&roleBit(b.role[j]))for(int i=0;i<a.n;++i)selected[j][i]=m[out+j][in+i];
+   m[out+j].fill(0);
+  }
+ }
+ int n=0,left=0,right=0;
+ for(int j=0;j<domain.n;++j)if(mask&roleBit(domain.role[j])){
+  ++n;if(!rightRole(domain.role[j]))++left;if(!leftRole(domain.role[j]))++right;
+ }
+ int center=-1;
+ for(int j=0;j<b.n;++j)if(b.role[j]==C)center=j;
+ for(int j=0;j<domain.n;++j)if(mask&roleBit(domain.role[j])){
+  const int role=domain.role[j];
+  for(int i=0;i<a.n;++i){
+   const float v=selected[j][i];
+   if(listen==CenterListen){
+    if(center>=0)m[out+center][in+i]+=v/float(std::max(1,n));
+    else{m[out][in+i]+=v/float(std::max(1,n));m[out+1][in+i]+=v/float(std::max(1,n));}
+   }else{
+    if(!rightRole(role))m[out][in+i]+=v/float(std::max(1,left));
+    if(!leftRole(role))m[out+1][in+i]+=v/float(std::max(1,right));
+   }
+  }
+ }
+}
 }
