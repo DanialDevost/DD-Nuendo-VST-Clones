@@ -37,6 +37,20 @@ public:
  Routes routes{};
  std::atomic<bool> diagnostic{false},dim{false},reference{false},talk{false};
  std::atomic<int> mainSource{0},monitor{0},external{0};
+ std::atomic<bool> externalActive{false};
+ std::array<std::array<std::atomic<int>,cr::PresetCount>,4> presets{};
+ std::array<std::atomic<int>,4> presetSlot{};
+ int listeningSource()const{return cr::effectiveSource(mainSource.load(),external.load(),externalActive.load());}
+ int selectedPreset(int mon)const{return presets[mon][std::clamp(presetSlot[mon].load(),0,cr::PresetCount-1)].load();}
+ void selectPreset(int mon,int slot){if(presets[mon][slot].load()!=cr::Unused)presetSlot[mon].store(slot);}
+ void assignPreset(int mon,int slot,int value){
+  if(!cr::presetAllowed(mon,value))return;
+  if(value==cr::Unused&&slot==presetSlot[mon].load()){
+   for(int i=0;i<cr::PresetCount;++i)if(i!=slot&&presets[mon][i].load()!=cr::Unused){presetSlot[mon].store(i);break;}
+   if(presetSlot[mon].load()==slot)return;
+  }
+  presets[mon][slot].store(value);
+ }
  std::array<std::atomic<int>,7> formats{};
  std::array<std::atomic<int>,3> source{};
  std::array<std::atomic<float>,4> levels{};
@@ -63,10 +77,10 @@ public:
    for(int o=0;o<24;++o)for(auto g:gains[o])if(g!=0.){fading=true;break;}
    if(!fading)activeMonitor=wanted;
   }
-  const int main=std::clamp(mainSource.load(),0,8);
+  const int main=listeningSource();
   if(!fading&&!muted[0].load()){
    const float db=(reference.load()?refLevel.load():levels[0].load())+(dim.load()?dimLevel.load():0.f);
-   cr::patch(target,cr::offsets[main],format(main),cr::monitorOffsets[activeMonitor],cr::monitorFormats[activeMonitor],cr::gain(db));
+   cr::patchPreset(target,cr::offsets[main],format(main),activeMonitor,selectedPreset(activeMonitor),cr::gain(db));
    const int solo=speakerSolo.load();const int start=cr::monitorOffsets[activeMonitor],n=cr::layouts[cr::monitorFormats[activeMonitor]].n;
    if(solo>=0&&solo<n)for(int j=0;j<n;++j)if(j!=solo)target[start+j].fill(0);
   }
@@ -85,7 +99,8 @@ public:
  std::atomic<float> trim{-30.f};
  std::atomic<int> inCount{0},outCount{0};
  ControlRoom():AudioProcessor(buses()){
-  clearRoutes();for(int i=0;i<7;++i){formats[i].store(i==0?cr::SevenOneFour:cr::Stereo);names[i]="Mix "+String(i+1);}
+  clearRoutes();for(int m=0;m<4;++m){presetSlot[m].store(0);for(int j=0;j<cr::PresetCount;++j)presets[m][j].store(cr::defaultPreset(m,j));}
+  for(int i=0;i<7;++i){formats[i].store(i==0?cr::SevenOneFour:cr::Stereo);names[i]="Mix "+String(i+1);}
   for(int i=0;i<4;++i){levels[i].store(-30.f);muted[i].store(false);}
   for(int i=0;i<3;++i){source[i].store(i==0?-1:8+i);tbTo[i].store(i!=0);}
  }
@@ -208,8 +223,10 @@ public:
  void processBlockBypassed(AudioBuffer<double>& b,MidiBuffer&)override{armed.store(false);gains={};silenceOutputs(b);}
  void getStateInformation(MemoryBlock& dest)override{
   XmlElement xml("ControlRoomDiagnostic");
-  xml.setAttribute("version",2);xml.setAttribute("trim",double(trim.load()));
+  xml.setAttribute("version",3);xml.setAttribute("trim",double(trim.load()));
   xml.setAttribute("main",mainSource.load());xml.setAttribute("monitor",monitor.load());
+  xml.setAttribute("external",external.load());xml.setAttribute("externalActive",externalActive.load());
+  for(int m=0;m<4;++m){xml.setAttribute("slot"+String(m),presetSlot[m].load());for(int j=0;j<cr::PresetCount;++j)xml.setAttribute("preset"+String(m)+"_"+String(j),presets[m][j].load());}
   xml.setAttribute("refLevel",double(refLevel.load()));xml.setAttribute("dimLevel",double(dimLevel.load()));xml.setAttribute("tbLevel",double(tbLevel.load()));
   for(int i=0;i<7;++i){xml.setAttribute("format"+String(i),formats[i].load());xml.setAttribute("name"+String(i),sourceName(i));}
   for(int i=0;i<4;++i){xml.setAttribute("level"+String(i),double(levels[i].load()));xml.setAttribute("mute"+String(i),muted[i].load());}
@@ -219,18 +236,34 @@ public:
   xml.addTextElement(bits);copyXmlToBinary(xml,dest);
  }
  void setStateInformation(const void* data,int n)override{
-  clearRoutes();trim.store(-30.f);diagnostic.store(false);talk.store(false);dim.store(false);reference.store(false);speakerSolo.store(-1);
+  clearRoutes();trim.store(-30.f);diagnostic.store(false);talk.store(false);dim.store(false);reference.store(false);speakerSolo.store(-1);external.store(0);externalActive.store(false);mainSource.store(0);
+  for(int m=0;m<4;++m){presetSlot[m].store(0);for(int j=0;j<cr::PresetCount;++j)presets[m][j].store(cr::defaultPreset(m,j));}
   auto x=getXmlFromBinary(data,n);
-  if(!x||!x->hasTagName("ControlRoomDiagnostic")||(x->getIntAttribute("version")!=1&&x->getIntAttribute("version")!=2))return;
+  if(!x||!x->hasTagName("ControlRoomDiagnostic")||(x->getIntAttribute("version")<1||x->getIntAttribute("version")>3))return;
   const auto bits=x->getAllSubText();
   if(bits.length()!=channels*channels)return;
   for(int i=0;i<bits.length();++i)if(bits[i]!='0'&&bits[i]!='1')return;
   const auto db=x->getDoubleAttribute("trim",-30.);
   if(std::isfinite(db))trim.store(float(std::clamp(db,-60.,0.)));
   for(int o=0;o<channels;++o)for(int i=0;i<channels;++i)routes[o][i].store(bits[o*channels+i]=='1');
-  if(x->getIntAttribute("version")==2){
+  if(x->getIntAttribute("version")>=2){
    auto dbValue=[&](const String& key,float def){const double v=x->getDoubleAttribute(key,def);return std::isfinite(v)?float(std::clamp(v,-80.,0.)):def;};
-   mainSource.store(std::clamp(x->getIntAttribute("main"),0,8));monitor.store(std::clamp(x->getIntAttribute("monitor"),0,3));
+   const int oldMain=std::clamp(x->getIntAttribute("main"),0,8);
+   mainSource.store(oldMain<7?oldMain:0);monitor.store(std::clamp(x->getIntAttribute("monitor"),0,3));
+   if(x->getIntAttribute("version")==3){
+    external.store(std::clamp(x->getIntAttribute("external"),0,1));externalActive.store(x->getBoolAttribute("externalActive"));
+    for(int m=0;m<4;++m){
+     int first=-1;
+     for(int j=0;j<cr::PresetCount;++j){
+      int value=x->getIntAttribute("preset"+String(m)+"_"+String(j),cr::defaultPreset(m,j));
+      if(!cr::presetAllowed(m,value))value=cr::defaultPreset(m,j);
+      presets[m][j].store(value);if(value!=cr::Unused&&first<0)first=j;
+     }
+     if(first<0){first=0;presets[m][0].store(cr::Auto);}
+     int slot=std::clamp(x->getIntAttribute("slot"+String(m)),0,cr::PresetCount-1);
+     presetSlot[m].store(presets[m][slot].load()!=cr::Unused?slot:first);
+    }
+   }else if(oldMain>=7){external.store(oldMain-7);externalActive.store(true);}
    refLevel.store(dbValue("refLevel",-30));dimLevel.store(dbValue("dimLevel",-20));tbLevel.store(dbValue("tbLevel",-30));
    for(int i=0;i<7;++i){formats[i].store(std::clamp(x->getIntAttribute("format"+String(i),i==0?cr::SevenOneFour:cr::Stereo),0,int(cr::FormatCount)-1));setName(i,x->getStringAttribute("name"+String(i),"Mix "+String(i+1)));}
    for(int i=0;i<4;++i){levels[i].store(dbValue("level"+String(i),-30));muted[i].store(x->getBoolAttribute("mute"+String(i)));}
@@ -347,6 +380,29 @@ class Mixer final:public Component,private Timer {
  std::array<TextButton,3> tb;
  TextButton arm{"ENABLE OUTPUTS"},dim{"DIM"},ref{"REF"},talk{"TALKBACK"},all{"All speakers"};
  Label downmix;
+ TextButton extListen{"Ext"},mixListen{"Mix"},prevPreset{"<"},nextPreset{">"};
+ std::array<TextButton,cr::PresetCount> presetButtons;
+ std::array<ComboBox,cr::PresetCount> presetMenus;
+ int menuMonitor=-1;
+ void refreshPresets(int mon){
+  if(menuMonitor!=mon){
+   menuMonitor=mon;
+   for(auto& cb:presetMenus){
+    cb.clear(dontSendNotification);cb.addItem("Unused",1);cb.addItem("Auto / Native",2);
+    for(int i=0;i<cr::FormatCount;++i)if(cr::presetAllowed(mon,i))cb.addItem(cr::formatNames[i],i+3);
+   }
+  }
+  for(int j=0;j<cr::PresetCount;++j){
+   int value=p.presets[mon][j].load();
+   presetMenus[j].setSelectedId(value+3,dontSendNotification);
+   presetButtons[j].setEnabled(value!=cr::Unused);
+   state(presetButtons[j],p.presetSlot[mon].load()==j,blue);
+  }
+ }
+ void stepPreset(int direction){
+  const int mon=p.monitor.load(),slot=p.presetSlot[mon].load();
+  for(int n=1;n<=cr::PresetCount;++n){int j=(slot+direction*n+cr::PresetCount)%cr::PresetCount;if(p.presets[mon][j].load()!=cr::Unused){p.selectPreset(mon,j);break;}}
+ }
  std::array<Rectangle<int>,4> meterAreas{};
  const Colour bg{52,57,63},panel{40,46,51},blue{66,107,138};
  void button(TextButton& b,const String& title,std::function<void()> fn){b.setButtonText(title);b.onClick=std::move(fn);addAndMakeVisible(b);}
@@ -358,18 +414,21 @@ class Mixer final:public Component,private Timer {
  }
  void timerCallback()override{
   if(!isShowing())return;
-  const auto m=p.mainSource.load(),mon=p.monitor.load();
+  const auto m=p.listeningSource(),mon=p.monitor.load();
   arm.setButtonText(p.armed.load()?"MUTE ALL OUTPUTS":"ENABLE OUTPUTS");
   state(arm,p.armed.load(),Colour(150,66,57));
   for(int i=0;i<7;++i){mix[i].setButtonText(p.sourceName(i));state(mix[i],m==i,blue);}
-  if(m>=7)ext.setSelectedId(m-6,dontSendNotification);else ext.setSelectedId(0,dontSendNotification);
+  ext.setSelectedId(p.external.load()+1,dontSendNotification);
+  state(extListen,p.externalActive.load(),blue);state(mixListen,!p.externalActive.load(),blue);
+  refreshPresets(mon);
   for(int i=0;i<4;++i){state(mons[i],mon==i,blue);state(mute[i],p.muted[i].load(),Colour(149,64,58));if(!level[i].isMouseButtonDown())level[i].setValue(p.levels[i].load(),dontSendNotification);}
   for(int i=0;i<3;++i)state(tb[i],p.tbTo[i].load(),Colour(87,128,66));
   phoneSrc.setSelectedId(p.source[0].load()+2,dontSendNotification);cueSrc1.setSelectedId(p.source[1].load()+2,dontSendNotification);cueSrc2.setSelectedId(p.source[2].load()+2,dontSendNotification);
   state(dim,p.dim.load(),blue);state(ref,p.reference.load(),blue);state(talk,p.talk.load(),Colour(87,128,66));
   const auto& layout=cr::layouts[cr::monitorFormats[mon]];
   for(int i=0;i<12;++i){speakers[i].setEnabled(i<layout.n);speakers[i].setButtonText(i<layout.n?cr::roleNames[layout.role[i]]:"");state(speakers[i],p.speakerSolo.load()==i,blue);}
-  downmix.setText(String(cr::formatNames[p.format(m)])+"  ->  "+cr::formatNames[cr::monitorFormats[mon]],dontSendNotification);
+  const int preset=p.selectedPreset(mon);
+  downmix.setText(String(cr::formatNames[p.format(m)])+" -> "+cr::formatNames[preset<0?cr::monitorFormats[mon]:preset],dontSendNotification);
   repaint();
  }
  void place(Component& c,Rectangle<int> b,bool visible){c.setVisible(visible);if(visible)c.setBounds(b);}
@@ -378,13 +437,22 @@ public:
   const char* titles[]={"External","Monitor Sources","Cue 1","Cue 2","Channels","Downmix","Monitors","Phones","Main"};
   for(int i=0;i<9;++i)button(headers[i],titles[i],[this,i]{expanded[i]=!expanded[i];resized();});
   button(arm,"ENABLE OUTPUTS",[this]{p.armed.store(!p.armed.load());});
-  ext.addItem("External 7.1",1);ext.addItem("External Stereo",2);ext.setTextWhenNothingSelected("Select external source");ext.onChange=[this]{if(ext.getSelectedId()>0)p.mainSource.store(ext.getSelectedId()+6);};addAndMakeVisible(ext);
-  for(int i=0;i<7;++i)button(mix[i],p.sourceName(i),[this,i]{p.mainSource.store(i);});
+  ext.addItem("External 7.1",1);ext.addItem("External Stereo",2);ext.setSelectedId(p.external.load()+1,dontSendNotification);
+  ext.onChange=[this]{if(ext.getSelectedId()>0)p.external.store(ext.getSelectedId()-1);};addAndMakeVisible(ext);
+  button(extListen,"Ext",[this]{p.externalActive.store(true);});
+  button(mixListen,"Mix",[this]{p.externalActive.store(false);});
+  for(int i=0;i<7;++i)button(mix[i],p.sourceName(i),[this,i]{p.mainSource.store(i);p.externalActive.store(false);});
   const char* monitorNames[]={"A  7.1.4","B  7.1","C  Stereo","D  Stereo"};
   for(int i=0;i<4;++i)button(mons[i],monitorNames[i],[this,i]{p.speakerSolo.store(-1);p.monitor.store(i);});
   for(int i=0;i<12;++i)button(speakers[i],"",[this,i]{p.speakerSolo.store(p.speakerSolo.load()==i?-1:i);});
   button(all,"All speakers",[this]{p.speakerSolo.store(-1);});
   addAndMakeVisible(downmix);downmix.setJustificationType(Justification::centred);
+  for(int j=0;j<cr::PresetCount;++j){
+   button(presetButtons[j],String(j+1),[this,j]{p.selectPreset(p.monitor.load(),j);});
+   auto& cb=presetMenus[j];addAndMakeVisible(cb);
+   cb.onChange=[this,j]{if(menuMonitor==p.monitor.load()&&presetMenus[j].getSelectedId()>0)p.assignPreset(menuMonitor,j,presetMenus[j].getSelectedId()-3);};
+  }
+  button(prevPreset,"<",[this]{stepPreset(-1);});button(nextPreset,">",[this]{stepPreset(1);});refreshPresets(p.monitor.load());
   std::array<ComboBox*,3> cs{{&phoneSrc,&cueSrc1,&cueSrc2}};
   for(int i=0;i<3;++i){
    auto* cb=cs[i];fillSources(*cb,p.source[i].load());cb->onChange=[this,i,cb]{if(cb->getSelectedId()>0)p.source[i].store(cb->getSelectedId()-2);};addAndMakeVisible(*cb);
@@ -421,15 +489,20 @@ public:
   }
   header(4,"Channels");
   for(int i=0;i<12;++i)place(speakers[i],{8+(i%6)*(w/6),y+(i/6)*23,w/6-3,21},expanded[4]);place(all,{8,y+46,w-4,22},expanded[4]);if(expanded[4])y+=72;
-  header(5,"Downmix (Auto)");place(downmix,{8,y,w-4,22},expanded[5]);if(expanded[5])y+=26;
+  header(5,"Downmix Presets");
+  for(int j=0;j<cr::PresetCount;++j){
+   place(presetButtons[j],{8,y+j*25,40,23},expanded[5]);place(presetMenus[j],{52,y+j*25,w-48,23},expanded[5]);
+  }
+  if(expanded[5])y+=104;
   header(6,"Monitors");for(int i=0;i<4;++i)place(mons[i],{8+i*w/4,y,w/4-3,23},expanded[6]);if(expanded[6])y+=28;
   header(7,"Phones");bool v=expanded[7];
   place(phoneSrc,{8,y,w-4,24},v);place(level[1],{w/2-40,y+28,105,84},v);place(mute[1],{8,y+47,64,24},v);place(tb[0],{8,y+76,64,24},v);
   if(v)meterAreas[1]={w-43,y+32,48,75};
   y+=v?118:0;
   header(8,"Main");v=expanded[8];
-  place(level[0],{w/2-44,y+21,115,96},v);place(dim,{8,y+25,62,24},v);place(ref,{8,y+52,62,24},v);place(mute[0],{8,y+79,62,24},v);place(talk,{8,y+121,w-4,24},v);
-  if(v){meterAreas[0]={w-92,y+22,96,90};y+=150;}
+  place(mixListen,{8,y,w/2-3,23},v);place(extListen,{8+w/2,y,w/2-3,23},v);if(v)y+=28;
+  place(level[0],{w/2-44,y+21,115,96},v);place(dim,{8,y+25,62,24},v);place(ref,{8,y+52,62,24},v);place(mute[0],{8,y+79,62,24},v);place(prevPreset,{8,y+121,30,23},v);place(downmix,{40,y+121,w-68,23},v);place(nextPreset,{w-26,y+121,30,23},v);place(talk,{8,y+148,w-4,24},v);
+  if(v){meterAreas[0]={w-92,y+22,96,90};y+=177;}
   if(getHeight()!=y+4)setSize(getWidth(),y+4);
  }
  void paint(Graphics& g)override{
