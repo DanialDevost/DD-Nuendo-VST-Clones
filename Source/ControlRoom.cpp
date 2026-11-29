@@ -42,13 +42,14 @@ public:
  std::array<std::atomic<int>,4> presetSlot{};
  int listeningSource()const{return cr::effectiveSource(mainSource.load(),external.load(),externalActive.load());}
  int selectedPreset(int mon)const{return presets[mon][std::clamp(presetSlot[mon].load(),0,cr::PresetCount-1)].load();}
- void selectPreset(int mon,int slot){if(presets[mon][slot].load()!=cr::Unused)presetSlot[mon].store(slot);}
+ void selectPreset(int mon,int slot){if(presets[mon][slot].load()!=cr::Unused){if(presetSlot[mon].load()!=slot&&!soloSource.load())clearSolo();presetSlot[mon].store(slot);}}
  void assignPreset(int mon,int slot,int value){
   if(!cr::presetAllowed(mon,value))return;
   if(value==cr::Unused&&slot==presetSlot[mon].load()){
    for(int i=0;i<cr::PresetCount;++i)if(i!=slot&&presets[mon][i].load()!=cr::Unused){presetSlot[mon].store(i);break;}
    if(presetSlot[mon].load()==slot)return;
   }
+  if(presets[mon][slot].load()!=value&&!soloSource.load()&&mon==monitor.load())clearSolo();
   presets[mon][slot].store(value);
  }
  std::array<std::atomic<int>,7> formats{};
@@ -57,7 +58,34 @@ public:
  std::array<std::atomic<bool>,4> muted{};
  std::array<std::atomic<bool>,3> tbTo{};
  std::atomic<float> refLevel{-30.f},dimLevel{-20.f},tbLevel{-30.f};
- std::atomic<int> speakerSolo{-1};
+ std::atomic<unsigned> speakerSolo{0};
+ std::atomic<bool> soloSource{false};
+ std::atomic<int> soloListen{cr::NormalListen};
+ void clearSolo(){speakerSolo.store(0);soloListen.store(cr::NormalListen);}
+ int soloFormat()const{return soloSource.load()?format(listeningSource()):cr::monitorFormats[std::clamp(monitor.load(),0,3)];}
+ unsigned validSolo()const{return speakerSolo.load()&cr::layoutMask(soloFormat());}
+ void toggleSoloRole(int role,bool exclusive){
+  const unsigned bit=cr::roleBit(role);
+  if(!(cr::layoutMask(soloFormat())&bit))return;
+  const unsigned old=validSolo(),next=exclusive?(old==bit?0u:bit):(old^bit);
+  if(!next)clearSolo();else{soloListen.store(cr::NormalListen);speakerSolo.store(next);}
+ }
+ void toggleSoloGroup(int group){
+  const unsigned bits=cr::groupMask(group)&cr::layoutMask(soloFormat());
+  if(!bits)return;
+  if(validSolo()==bits&&soloListen.load()==cr::NormalListen)clearSolo();
+  else{soloListen.store(cr::NormalListen);speakerSolo.store(bits);}
+ }
+ void centerSolo(){
+  if(!validSolo())return;
+  soloListen.store(soloListen.load()==cr::CenterListen?cr::NormalListen:cr::CenterListen);
+ }
+ void surroundFront(){
+  const unsigned bits=cr::groupMask(cr::SurroundGroup)&cr::layoutMask(soloFormat());
+  if(!bits)return;
+  if(validSolo()==bits&&soloListen.load()==cr::FrontListen){clearSolo();return;}
+  speakerSolo.store(bits);soloListen.store(cr::FrontListen);
+ }
  CriticalSection nameLock;
  std::array<String,7> names;
  String sourceName(int i){
@@ -66,7 +94,7 @@ public:
  }
  void setName(int i,const String& name){const ScopedLock l(nameLock);names[i]=name.substring(0,40);}
  int format(int i)const{return i<7?formats[std::clamp(i,0,6)].load():i==7?cr::SevenOne:cr::Stereo;}
- void setDiagnostic(bool on){armed.store(false);talk.store(false);diagnostic.store(on);}
+ void setDiagnostic(bool on){armed.store(false);talk.store(false);clearSolo();diagnostic.store(on);}
  void makeTarget(bool diag,bool enabled){
   for(auto& row:target)row.fill(0);
   if(!enabled)return;
@@ -80,9 +108,8 @@ public:
   const int main=listeningSource();
   if(!fading&&!muted[0].load()){
    const float db=(reference.load()?refLevel.load():levels[0].load())+(dim.load()?dimLevel.load():0.f);
-   cr::patchPreset(target,cr::offsets[main],format(main),activeMonitor,selectedPreset(activeMonitor),cr::gain(db));
-   const int solo=speakerSolo.load();const int start=cr::monitorOffsets[activeMonitor],n=cr::layouts[cr::monitorFormats[activeMonitor]].n;
-   if(solo>=0&&solo<n)for(int j=0;j<n;++j)if(j!=solo)target[start+j].fill(0);
+   cr::patchSolo(target,cr::offsets[main],format(main),activeMonitor,selectedPreset(activeMonitor),cr::gain(db),
+                  speakerSolo.load(),soloSource.load(),soloListen.load());
   }
   for(int d=0;d<3;++d){
    if(muted[d+1].load())continue;
@@ -133,7 +160,7 @@ public:
   for(int i=0;i<channels;++i)routes[i][i].store(true);
  }
  void prepareToPlay(double sr,int maxBlock)override{
-  armed.store(false);rate.store(std::max(1.,sr));
+  armed.store(false);clearSolo();rate.store(std::max(1.,sr));
   const int n=std::max(1,maxBlock);
   single.prepare(n);dual.prepare(n);capacity.store(n);
   gains={};activeMonitor=std::clamp(monitor.load(),0,3);lastDiagnostic=diagnostic.load();talk.store(false);setLatencySamples(0);
@@ -236,7 +263,7 @@ public:
   xml.addTextElement(bits);copyXmlToBinary(xml,dest);
  }
  void setStateInformation(const void* data,int n)override{
-  clearRoutes();trim.store(-30.f);diagnostic.store(false);talk.store(false);dim.store(false);reference.store(false);speakerSolo.store(-1);external.store(0);externalActive.store(false);mainSource.store(0);
+  clearRoutes();trim.store(-30.f);diagnostic.store(false);talk.store(false);dim.store(false);reference.store(false);clearSolo();soloSource.store(false);external.store(0);externalActive.store(false);mainSource.store(0);
   for(int m=0;m<4;++m){presetSlot[m].store(0);for(int j=0;j<cr::PresetCount;++j)presets[m][j].store(cr::defaultPreset(m,j));}
   auto x=getXmlFromBinary(data,n);
   if(!x||!x->hasTagName("ControlRoomDiagnostic")||(x->getIntAttribute("version")<1||x->getIntAttribute("version")>3))return;
@@ -374,7 +401,10 @@ class Mixer final:public Component,private Timer {
  ComboBox ext,phoneSrc,cueSrc1,cueSrc2;
  std::array<TextButton,7> mix;
  std::array<TextButton,4> mons;
- std::array<TextButton,12> speakers;
+ std::array<TextButton,16> speakers;
+ std::array<TextButton,cr::GroupCount> soloGroups;
+ TextButton sourceSolo{"Source"},outputSolo{"Speakers"},center{"To Center"},front{"Surround to Front"};
+ Label soloInfo;
  std::array<Slider,4> level;
  std::array<TextButton,4> mute;
  std::array<TextButton,3> tb;
@@ -425,8 +455,26 @@ class Mixer final:public Component,private Timer {
   for(int i=0;i<3;++i)state(tb[i],p.tbTo[i].load(),Colour(87,128,66));
   phoneSrc.setSelectedId(p.source[0].load()+2,dontSendNotification);cueSrc1.setSelectedId(p.source[1].load()+2,dontSendNotification);cueSrc2.setSelectedId(p.source[2].load()+2,dontSendNotification);
   state(dim,p.dim.load(),blue);state(ref,p.reference.load(),blue);state(talk,p.talk.load(),Colour(87,128,66));
-  const auto& layout=cr::layouts[cr::monitorFormats[mon]];
-  for(int i=0;i<12;++i){speakers[i].setEnabled(i<layout.n);speakers[i].setButtonText(i<layout.n?cr::roleNames[layout.role[i]]:"");state(speakers[i],p.speakerSolo.load()==i,blue);}
+  const int soloFmt=p.soloFormat();
+  const auto& layout=cr::layouts[soloFmt];const unsigned mask=p.validSolo(),available=cr::layoutMask(soloFmt);
+  const Colour amber(162,125,48);
+  state(sourceSolo,p.soloSource.load(),blue);state(outputSolo,!p.soloSource.load(),blue);
+  for(int i=0;i<16;++i){
+   speakers[i].setEnabled(i<layout.n);speakers[i].setVisible(expanded[4]&&i<layout.n);
+   speakers[i].setButtonText(i<layout.n?cr::roleNames[layout.role[i]]:"");
+   state(speakers[i],i<layout.n&&(mask&cr::roleBit(layout.role[i])),amber);
+  }
+  for(int j=0;j<cr::GroupCount;++j){
+   const unsigned group=cr::groupMask(j)&available;
+   soloGroups[j].setEnabled(group!=0);state(soloGroups[j],group&&mask==group&&p.soloListen.load()==cr::NormalListen,amber);
+  }
+  center.setEnabled(mask!=0);state(center,mask&&p.soloListen.load()==cr::CenterListen,amber);
+  front.setEnabled((available&cr::groupMask(cr::SurroundGroup))!=0);state(front,mask&&p.soloListen.load()==cr::FrontListen,amber);
+  state(all,!mask,blue);
+  soloInfo.setText(String(cr::formatNames[soloFmt])+(mask?"  |  SOLO ACTIVE":"  |  All channels"),dontSendNotification);
+  soloInfo.setColour(Label::textColourId,mask?Colour(232,183,85):Colour(205,214,222));
+  headers[4].setButtonText(String::charToString(expanded[4]?0x25BC:0x25B6)+(mask?"  Channels  [SOLO]":"  Channels"));
+  state(headers[4],mask!=0,amber);
   const int preset=p.selectedPreset(mon);
   downmix.setText(String(cr::formatNames[p.format(m)])+" -> "+cr::formatNames[preset<0?cr::monitorFormats[mon]:preset],dontSendNotification);
   repaint();
@@ -438,14 +486,25 @@ public:
   for(int i=0;i<9;++i)button(headers[i],titles[i],[this,i]{expanded[i]=!expanded[i];resized();});
   button(arm,"ENABLE OUTPUTS",[this]{p.armed.store(!p.armed.load());});
   ext.addItem("External 7.1",1);ext.addItem("External Stereo",2);ext.setSelectedId(p.external.load()+1,dontSendNotification);
-  ext.onChange=[this]{if(ext.getSelectedId()>0)p.external.store(ext.getSelectedId()-1);};addAndMakeVisible(ext);
-  button(extListen,"Ext",[this]{p.externalActive.store(true);});
-  button(mixListen,"Mix",[this]{p.externalActive.store(false);});
-  for(int i=0;i<7;++i)button(mix[i],p.sourceName(i),[this,i]{p.mainSource.store(i);p.externalActive.store(false);});
+  ext.onChange=[this]{if(ext.getSelectedId()>0){if(p.externalActive.load()&&p.external.load()!=ext.getSelectedId()-1)p.clearSolo();p.external.store(ext.getSelectedId()-1);}};addAndMakeVisible(ext);
+  button(extListen,"Ext",[this]{if(!p.externalActive.load())p.clearSolo();p.externalActive.store(true);});
+  button(mixListen,"Mix",[this]{if(p.externalActive.load())p.clearSolo();p.externalActive.store(false);});
+  for(int i=0;i<7;++i)button(mix[i],p.sourceName(i),[this,i]{if(p.mainSource.load()!=i||p.externalActive.load())p.clearSolo();p.mainSource.store(i);p.externalActive.store(false);});
   const char* monitorNames[]={"A  7.1.4","B  7.1","C  Stereo","D  Stereo"};
-  for(int i=0;i<4;++i)button(mons[i],monitorNames[i],[this,i]{p.speakerSolo.store(-1);p.monitor.store(i);});
-  for(int i=0;i<12;++i)button(speakers[i],"",[this,i]{p.speakerSolo.store(p.speakerSolo.load()==i?-1:i);});
-  button(all,"All speakers",[this]{p.speakerSolo.store(-1);});
+  for(int i=0;i<4;++i)button(mons[i],monitorNames[i],[this,i]{if(p.monitor.load()!=i)p.clearSolo();p.monitor.store(i);});
+  button(sourceSolo,"Source",[this]{if(!p.soloSource.load())p.clearSolo();p.soloSource.store(true);});
+  button(outputSolo,"Speakers",[this]{if(p.soloSource.load())p.clearSolo();p.soloSource.store(false);});
+  sourceSolo.setTooltip("Solo source channels before downmixing");outputSolo.setTooltip("Solo physical speakers after downmixing");
+  for(int i=0;i<16;++i)button(speakers[i],"",[this,i]{
+   const auto& l=cr::layouts[p.soloFormat()];
+   if(i<l.n)p.toggleSoloRole(l.role[i],ModifierKeys::getCurrentModifiersRealtime().isCtrlDown());
+  });
+  const char* groupNames[]={"L/R","Front","Surround","LFE","Height"};
+  for(int j=0;j<cr::GroupCount;++j)button(soloGroups[j],groupNames[j],[this,j]{p.toggleSoloGroup(j);});
+  button(center,"To Center",[this]{p.centerSolo();});
+  button(front,"Surround to Front",[this]{p.surroundFront();});
+  button(all,"All speakers / Clear solo",[this]{p.clearSolo();});
+  addAndMakeVisible(soloInfo);soloInfo.setJustificationType(Justification::centred);
   addAndMakeVisible(downmix);downmix.setJustificationType(Justification::centred);
   for(int j=0;j<cr::PresetCount;++j){
    button(presetButtons[j],String(j+1),[this,j]{p.selectPreset(p.monitor.load(),j);});
@@ -488,7 +547,14 @@ public:
    if(v){meterAreas[k]={9,y+57,w-6,11};y+=73;}
   }
   header(4,"Channels");
-  for(int i=0;i<12;++i)place(speakers[i],{8+(i%6)*(w/6),y+(i/6)*23,w/6-3,21},expanded[4]);place(all,{8,y+46,w-4,22},expanded[4]);if(expanded[4])y+=72;
+  const bool sv=expanded[4];
+  place(sourceSolo,{8,y,w/2-3,23},sv);place(outputSolo,{8+w/2,y,w/2-3,23},sv);
+  place(soloInfo,{8,y+24,w-4,20},sv);
+  for(int i=0;i<16;++i)place(speakers[i],{8+(i%8)*(w/8),y+46+(i/8)*24,w/8-3,22},sv);
+  for(int i=0;i<16;++i)speakers[i].setVisible(sv&&i<cr::layouts[p.soloFormat()].n);
+  for(int j=0;j<cr::GroupCount;++j)place(soloGroups[j],{8+j*(w/5),y+96,w/5-3,23},sv);
+  place(center,{8,y+121,w/2-3,23},sv);place(front,{8+w/2,y+121,w/2-3,23},sv);
+  place(all,{8,y+146,w-4,23},sv);if(sv)y+=173;
   header(5,"Downmix Presets");
   for(int j=0;j<cr::PresetCount;++j){
    place(presetButtons[j],{8,y+j*25,40,23},expanded[5]);place(presetMenus[j],{52,y+j*25,w-48,23},expanded[5]);
@@ -534,7 +600,7 @@ public:
   for(int i=0;i<7;++i){
    names[i].setText(p.sourceName(i),false);names[i].onTextChange=[this,i]{p.setName(i,names[i].getText());};addAndMakeVisible(names[i]);
    for(int j=0;j<cr::FormatCount;++j)formats[i].addItem(cr::formatNames[j],j+1);
-   formats[i].setSelectedId(p.formats[i].load()+1,dontSendNotification);formats[i].onChange=[this,i]{p.armed.store(false);p.formats[i].store(formats[i].getSelectedId()-1);};addAndMakeVisible(formats[i]);
+   formats[i].setSelectedId(p.formats[i].load()+1,dontSendNotification);formats[i].onChange=[this,i]{p.armed.store(false);p.clearSolo();p.formats[i].store(formats[i].getSelectedId()-1);};addAndMakeVisible(formats[i]);
   }
   std::array<std::atomic<float>*,3> vals{{&p.refLevel,&p.dimLevel,&p.tbLevel}};
   for(int i=0;i<3;++i){auto& sl=settings[i];auto* val=vals[i];sl.setRange(-80,0,.1);sl.setValue(val->load(),dontSendNotification);sl.setSliderStyle(Slider::LinearHorizontal);sl.setTextBoxStyle(Slider::TextBoxRight,false,65,22);sl.setTextValueSuffix(" dB");sl.onValueChange=[this,i,val]{val->store(float(settings[i].getValue()));};addAndMakeVisible(sl);}
