@@ -5,7 +5,33 @@
 #include <vector>
 namespace ddstrip {
 enum Module : int { Gate, Comp, Eq, Tools, Sat, Limit, Count };
-using Frame=std::array<double,ceq::channels>;
+// Compile the same DSP at two capacities; all algorithm settings are shared.
+#ifndef DDSTRIP_STEREO_ONLY
+constexpr int maxChannels=ceq::channels;
+#else
+constexpr int maxChannels=2;
+#endif
+using Frame=std::array<double,maxChannels>;
+
+// A block-level plan avoids re-smoothing constant coefficients and skips
+// the five multiplies of a unity biquad while preserving its input/output
+// history for the next automation transition. Used only by the stereo build.
+struct StereoFilterPlan {
+ std::array<bool,12> unity{};
+ std::array<int,12> moving{};int count=0;
+ static bool equal(ceq::Coeff a,ceq::Coeff b){return a.b0==b.b0&&a.b1==b.b1&&a.b2==b.b2&&a.a1==b.a1&&a.a2==b.a2;}
+ static bool close(ceq::Coeff a,ceq::Coeff b){constexpr double eps=1e-13;return std::abs(a.b0-b.b0)<eps&&std::abs(a.b1-b.b1)<eps&&std::abs(a.b2-b.b2)<eps&&std::abs(a.a1-b.a1)<eps&&std::abs(a.a2-b.a2)<eps;}
+ void begin(std::array<ceq::Coeff,12>& current,const std::array<ceq::Coeff,12>& target){
+  count=0;for(int i=0;i<12;++i){if(close(current[i],target[i]))current[i]=target[i];const bool same=equal(current[i],target[i]);unity[i]=same&&equal(current[i],ceq::Coeff{});if(!same)moving[count++]=i;}
+ }
+ void advance(std::array<ceq::Coeff,12>& current,const std::array<ceq::Coeff,12>& target,double a)const{
+  for(int j=0;j<count;++j){int i=moving[j];ceq::approach(current[i],target[i],a);}
+ }
+ double tick(int i,ceq::State& st,double x,ceq::Coeff c)const{
+  if(!unity[i])return st.tick(x,c);
+  st.x2=st.x1;st.y2=st.y1;st.x1=st.y1=x;return x;
+ }
+};
 using Order=std::array<int,Count>;
 constexpr Order defaultOrder{Gate,Comp,Eq,Tools,Sat,Limit};
 inline int pack(Order a){int x=0;for(int i=0;i<Count;++i)x|=(a[i]&7)<<(3*i);return x;}
@@ -90,8 +116,8 @@ class Engine {
  double gateAtk=1,gateRel=1,gateFloor=1,gateThresh=0,gateClose=0;
  double compAtk=1,compRel=1,makeup=1,deAtk=1,deRel=1,deThresh=0;
  double satDrive=1,satMix=1,satOut=1,dcPole=0;
- ceq::Coeff deHP{};std::array<ceq::State,ceq::channels> deState{};
- std::array<double,ceq::channels> dcX{},dcY{};
+ ceq::Coeff deHP{};std::array<ceq::State,maxChannels> deState{};
+ std::array<double,maxChannels> dcX{},dcY{};
  Limiter limiter;
  std::array<double,Count> meters{};
  void meter(int m,double v){meters[m]=std::max(meters[m],std::clamp(v,0.,60.));}

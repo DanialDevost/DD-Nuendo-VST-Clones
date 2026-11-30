@@ -1,0 +1,53 @@
+name: Build Channel Strip Stereo (Windows VST3)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'Source/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - 'Build-Windows.cmd'
+      - '.github/workflows/windows-strip-stereo-vst3.yml'
+jobs:
+  windows-vst3:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure JUCE and Visual Studio 2022 x64
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+      - name: Build and run DSP tests
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target eq_tests strip_stereo_tests --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw 'DSP test compilation failed' }
+          ctest --test-dir build -C Release --output-on-failure -R '^(eq_core|strip_stereo_core)$'
+          if ($LASTEXITCODE -ne 0) { throw 'DSP tests failed' }
+      - name: Compile Windows x64 VST3 (Release)
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target ChannelStripStereo_VST3 --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw 'VST3 compilation failed' }
+      - name: Package VST3 bundle
+        shell: pwsh
+        run: |
+          $root = 'build/ChannelStripStereo_artefacts/Release/VST3'
+          $bundle = Join-Path $root 'Channel Strip Stereo.vst3'
+          if (-not (Test-Path -LiteralPath $bundle)) { throw "Missing VST3 bundle: $bundle" }
+          $binary = Join-Path $bundle 'Contents/x86_64-win/Channel Strip Stereo.vst3'
+          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing x64 plugin binary: $binary" }
+          New-Item -ItemType Directory -Force distribution | Out-Null
+          Copy-Item -LiteralPath $bundle -Destination distribution -Recurse
+          Compress-Archive -Path 'distribution/*' -DestinationPath 'ChannelStripStereo-Windows-x64-VST3.zip' -Force
+      - name: Upload VST3 ready for installation
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChannelStripStereo-Windows-x64-VST3
+          path: ChannelStripStereo-Windows-x64-VST3.zip
+          if-no-files-found: error
+          retention-days: 30

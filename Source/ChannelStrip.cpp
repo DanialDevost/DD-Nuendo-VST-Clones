@@ -140,33 +140,49 @@ public:
  bool isBusesLayoutSupported(const BusesLayout& l)const override{
   if(l.inputBuses.size()!=2||l.outputBuses.size()!=1)return false;
   const auto main=l.getMainInputChannelSet();const auto key=l.getChannelSet(true,1);
-  return main==l.getMainOutputChannelSet()&&main.size()>=1&&main.size()<=16&&(key.isDisabled()||key==AudioChannelSet::mono()||key==AudioChannelSet::stereo());
+  const bool keyOK=key.isDisabled()||key==AudioChannelSet::mono()||key==AudioChannelSet::stereo();
+#ifdef DDSTRIP_STEREO_ONLY
+  return main==AudioChannelSet::stereo()&&l.getMainOutputChannelSet()==main&&keyOK;
+#else
+  return main==l.getMainOutputChannelSet()&&main.size()>=1&&main.size()<=ddstrip::maxChannels&&keyOK;
+#endif
  }
  bool supportsDoublePrecisionProcessing()const override{return true;}
  template<class T> void run(AudioBuffer<T>& b){
   ScopedNoDenormals no;const auto target=coeffs();const auto gain=preTarget();const double a=1.-std::exp(-1./(.005*sampleRate()));auto program=getBusBuffer(b,false,0);auto key=getBusBuffer(b,true,1);
-  auto ptr=program.getArrayOfWritePointers();auto keyPtr=key.getArrayOfReadPointers();const int n=std::min(ceq::channels,program.getNumChannels()),kn=key.getNumChannels();const auto path=order();const auto settings=stripSettings();strip.begin(settings);const bool delayedKey=ddstrip::limiterBeforeComp(path);
+  auto ptr=program.getArrayOfWritePointers();auto keyPtr=key.getArrayOfReadPointers();const int n=std::min(ddstrip::maxChannels,program.getNumChannels()),kn=key.getNumChannels();const auto path=order();const auto settings=stripSettings();strip.begin(settings);const bool delayedKey=ddstrip::limiterBeforeComp(path);
+#ifdef DDSTRIP_STEREO_ONLY
+  ddstrip::StereoFilterPlan plan;plan.begin(current,target);
+  auto tick=[&](int i,int ch,double v){return plan.tick(i,state[i][ch],v,current[i]);};
+#else
+  auto tick=[&](int i,int ch,double v){return state[i][ch].tick(v,current[i]);};
+#endif
   for(int j=0;j<b.getNumSamples();++j){
    double keyPeak=0.;for(int k=0;k<kn;++k)keyPeak=std::max(keyPeak,std::abs(double(keyPtr[k][j])));
    const double aligned=keyDelay.tick(keyPeak);const double detector=delayedKey?aligned:keyPeak;
-   preLevel+=(gain-preLevel)*a;for(int i=0;i<12;++i)ceq::approach(current[i],target[i],a);
-   ddstrip::Frame x{};for(int ch=0;ch<n;++ch){double v=ptr[ch][j]*preLevel;for(int i=0;i<2;++i)v=state[i][ch].tick(v,current[i]);for(int i=6;i<12;++i)v=state[i][ch].tick(v,current[i]);x[ch]=v;}
-   for(int m:path){if(m==ddstrip::Eq){for(int ch=0;ch<n;++ch)for(int i=2;i<6;++i)x[ch]=state[i][ch].tick(x[ch],current[i]);}else strip.process(m,x,n,detector);}
+   preLevel+=(gain-preLevel)*a;
+#ifdef DDSTRIP_STEREO_ONLY
+   plan.advance(current,target,a);
+#else
+   for(int i=0;i<12;++i)ceq::approach(current[i],target[i],a);
+#endif
+   ddstrip::Frame x{};for(int ch=0;ch<n;++ch){double v=ptr[ch][j]*preLevel;for(int i=0;i<2;++i)v=tick(i,ch,v);for(int i=6;i<12;++i)v=tick(i,ch,v);x[ch]=v;}
+   for(int m:path){if(m==ddstrip::Eq){for(int ch=0;ch<n;++ch)for(int i=2;i<6;++i)x[ch]=tick(i,ch,x[ch]);}else strip.process(m,x,n,detector);}
    for(int ch=0;ch<n;++ch)ptr[ch][j]=T(x[ch]);
   }
   for(int m=0;m<ddstrip::Count;++m)meters[m].store(float(strip.reduction(m)));
  }
  void processBlock(AudioBuffer<float>& b,MidiBuffer&)override{run(b);}void processBlock(AudioBuffer<double>& b,MidiBuffer&)override{run(b);}
- template<class T> void bypass(AudioBuffer<T>& b){ScopedNoDenormals no;strip.begin(ddstrip::Settings{});auto program=getBusBuffer(b,false,0);auto key=getBusBuffer(b,true,1);auto ptr=program.getArrayOfWritePointers();auto keyPtr=key.getArrayOfReadPointers();int n=std::min(ceq::channels,program.getNumChannels());for(int j=0;j<b.getNumSamples();++j){double keyPeak=0.;for(int k=0;k<key.getNumChannels();++k)keyPeak=std::max(keyPeak,std::abs(double(keyPtr[k][j])));keyDelay.tick(keyPeak);ddstrip::Frame x{};for(int c=0;c<n;++c)x[c]=ptr[c][j];strip.process(ddstrip::Limit,x,n);for(int c=0;c<n;++c)ptr[c][j]=T(x[c]);}for(auto& m:meters)m.store(0);}
+ template<class T> void bypass(AudioBuffer<T>& b){ScopedNoDenormals no;strip.begin(ddstrip::Settings{});auto program=getBusBuffer(b,false,0);auto key=getBusBuffer(b,true,1);auto ptr=program.getArrayOfWritePointers();auto keyPtr=key.getArrayOfReadPointers();int n=std::min(ddstrip::maxChannels,program.getNumChannels());for(int j=0;j<b.getNumSamples();++j){double keyPeak=0.;for(int k=0;k<key.getNumChannels();++k)keyPeak=std::max(keyPeak,std::abs(double(keyPtr[k][j])));keyDelay.tick(keyPeak);ddstrip::Frame x{};for(int c=0;c<n;++c)x[c]=ptr[c][j];strip.process(ddstrip::Limit,x,n);for(int c=0;c<n;++c)ptr[c][j]=T(x[c]);}for(auto& m:meters)m.store(0);}
  void processBlockBypassed(AudioBuffer<float>& b,MidiBuffer&)override{bypass(b);}void processBlockBypassed(AudioBuffer<double>& b,MidiBuffer&)override{bypass(b);}
- const String getName()const override{return "Channel Strip";}bool acceptsMidi()const override{return false;}bool producesMidi()const override{return false;}bool isMidiEffect()const override{return false;}double getTailLengthSeconds()const override{return 2.0;}
+ const String getName()const override{return JucePlugin_Name;}bool acceptsMidi()const override{return false;}bool producesMidi()const override{return false;}bool isMidiEffect()const override{return false;}double getTailLengthSeconds()const override{return 2.0;}
  int getNumPrograms()override{return 1;}int getCurrentProgram()override{return 0;}void setCurrentProgram(int)override{}const String getProgramName(int)override{return "Default";}void changeProgramName(int,const String&)override{}
  bool hasEditor()const override{return true;}AudioProcessorEditor* createEditor()override;
  VST3ClientExtensions* getVST3ClientExtensions()override{return &embed;}
  void getStateInformation(MemoryBlock& b)override{auto stateCopy=params.copyState();stateCopy.setProperty("stripOrder",orderCode.load(),nullptr);stateCopy.setProperty("embeddedPage",rackPage(),nullptr);if(auto x=stateCopy.createXml())copyXmlToBinary(*x,b);}
  void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n);x&&x->hasTagName(params.state.getType())){auto v=ValueTree::fromXml(*x);orderCode.store(ddstrip::pack(ddstrip::unpack(int(v.getProperty("stripOrder",ddstrip::pack(ddstrip::defaultOrder))))));embeddedPage.store(strip_embed::validPage(int(v.getProperty("embeddedPage",ddstrip::Comp))));params.replaceState(v);}}
 private:
- std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};double preLevel=1.;std::array<ceq::Coeff,12> current{};std::array<std::array<ceq::State,16>,12> state{};ddstrip::Engine strip;ddstrip::KeyDelay keyDelay;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
+ std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};double preLevel=1.;std::array<ceq::Coeff,12> current{};std::array<std::array<ceq::State,ddstrip::maxChannels>,12> state{};ddstrip::Engine strip;ddstrip::KeyDelay keyDelay;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
 };
 // Original vector artwork inspired by the N8 Channel Settings reference.
 static const Colour panel(52,57,63), graphBG(17,21,24), ink(187,197,205), accent(62,126,49), muted(103,118,128), yellow(224,212,95);

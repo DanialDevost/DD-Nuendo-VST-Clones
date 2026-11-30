@@ -2,25 +2,42 @@
 #include <iostream>
 #include <cstdlib>
 void check(bool b,const char* what){if(!b){std::cerr<<"FAIL: "<<what<<"\n";std::exit(1);}}
-int main(){using namespace ddstrip;
+static void testFilterPlan(){
+ using namespace ddstrip;
+ std::array<ceq::Coeff,12> target{},normal{},fast{};std::array<ceq::State,12> a{},b{};StereoFilterPlan plan;
+ check(sizeof(Frame)==sizeof(double)*maxChannels,"compiled frame capacity");
+ plan.begin(fast,target);check(plan.count==0,"unity coefficients skip smoothing");for(bool flag:plan.unity)check(flag,"unity stage detected");
+ for(int block=0;block<1500;++block){
+  if(block==5)target[4]=ceq::design({true,2500,10,.707,ceq::Type::Bell},48000);
+  if(block==750)target[4]={};
+  plan.begin(fast,target);
+  for(int j=0;j<64;++j){double x=.3*std::sin(2*ceq::pi*1000*(block*64+j)/48000.);double y=x,z=x;
+   plan.advance(fast,target,.004);
+   for(int i=0;i<12;++i){ceq::approach(normal[i],target[i],.004);y=a[i].tick(y,normal[i]);z=plan.tick(i,b[i],z,fast[i]);}
+   check(std::abs(y-z)<1e-8,"optimized filter matches reference during activation/settling");
+  }
+ }
+ check(plan.count==0&&plan.unity[4],"filter returns to idle fast path");
+}
+int main(){using namespace ddstrip;testFilterPlan();
  for(int a=0;a<Count;++a)for(int b=0;b<Count;++b){auto o=move(defaultOrder,a,b);check(o[b]==defaultOrder[a],"move");check(unpack(pack(o))==o,"order round-trip");}
  check(unpack(0)==defaultOrder,"invalid order fallback");
  check(!limiterBeforeComp(defaultOrder),"default key undelayed");check(limiterBeforeComp(move(defaultOrder,5,0)),"limiter before compressor key alignment");
  KeyDelay kd;kd.prepare(3);check(kd.tick(.9)==0&&kd.tick(0)==0&&kd.tick(0)==0&&kd.tick(0)==.9,"key delay");kd.prepare(0);check(kd.tick(.5)==.5,"zero key delay");check(std::abs(compReduction(-6,-18,4,0)-9)<1e-9,"ratio");
  for(double sr:{44100.,48000.,96000.,192000.}){
-  Engine e;int d=e.prepare(sr);Settings p;e.begin(p);for(int i=0;i<d+3;++i){Frame x{};x[0]=i==0?.5:0;x[15]=i==0?-.3:0;for(int m:defaultOrder)e.process(m,x,16);check(x[0]==(i==d?.5:0)&&x[15]==(i==d?-.3:0),"bypass delay and channels");}
+  Engine e;int d=e.prepare(sr);Settings p;e.begin(p);for(int i=0;i<d+3;++i){Frame x{};x[0]=i==0?.5:0;x[maxChannels-1]=i==0?-.3:0;for(int m:defaultOrder)e.process(m,x,maxChannels);check(x[0]==(i==d?.5:0)&&x[maxChannels-1]==(i==d?-.3:0),"bypass delay and channels");}
   p.gate=true;e.prepare(sr);e.begin(p);Frame x{};for(int i=0;i<int(sr);++i){x[0]=.001;e.process(Gate,x,1);}check(x[0]<.00001,"gate close");
   p.comp=true;p.compKnee=0;p.compThreshold=-18;p.compRatio=4;p.compMakeup=0;e.prepare(sr);e.begin(p);for(int i=0;i<int(sr*.2);++i){x[0]=x[1]=.5;e.process(Comp,x,2);}check(std::abs(db(x[0])-(-18+(db(.5)+18)/4))<.02,"compressor steady state");
   // External key controls gain only, not the program audio; all program
   // channels share gain and silence on an external key does not fall back.
   {Settings sc;sc.comp=true;sc.compExternal=true;sc.compThreshold=-18;sc.compRatio=4;sc.compKnee=0;sc.compAttack=.1;
    Engine ext;ext.prepare(sr);ext.begin(sc);Frame f{};const double expected=lin(-compReduction(db(1.),-18,4,0));
-   for(int i=0;i<int(sr*.1);++i){f[0]=.01;f[15]=-.02;ext.process(Comp,f,16,1.);}
-   check(std::abs(f[0]-.01*expected)<1e-8&&std::abs(f[15]+.02*expected)<1e-8,"external gain linked");
+   for(int i=0;i<int(sr*.1);++i){f[0]=.01;f[maxChannels-1]=-.02;ext.process(Comp,f,maxChannels,1.);}
+   check(std::abs(f[0]-.01*expected)<1e-8&&std::abs(f[maxChannels-1]+.02*expected)<1e-8,"external gain linked");
    check(ext.reduction(Comp)>10,"external gain reduction");
-   ext.prepare(sr);ext.begin(sc);f={};f[0]=.9;ext.process(Comp,f,16,0.);check(std::abs(f[0]-.9)<1e-10,"silent external key");
-   ext.prepare(sr);ext.begin(sc);f={};ext.process(Comp,f,16,1.);check(peak(f,16)==0,"key never audible");
-   sc.compExternal=false;ext.prepare(sr);ext.begin(sc);f[0]=.01;ext.process(Comp,f,16,1.);check(std::abs(f[0]-.01)<1e-10,"internal ignores key");
+   ext.prepare(sr);ext.begin(sc);f={};f[0]=.9;ext.process(Comp,f,maxChannels,0.);check(std::abs(f[0]-.9)<1e-10,"silent external key");
+   ext.prepare(sr);ext.begin(sc);f={};ext.process(Comp,f,maxChannels,1.);check(peak(f,maxChannels)==0,"key never audible");
+   sc.compExternal=false;ext.prepare(sr);ext.begin(sc);f[0]=.01;ext.process(Comp,f,maxChannels,1.);check(std::abs(f[0]-.01)<1e-10,"internal ignores key");
   }
   p.tools=true;e.prepare(sr);e.begin(p);for(int i=0;i<int(sr*.2);++i){x[0]=.5*std::sin(2*ceq::pi*9000*i/sr);e.process(Tools,x,1);check(std::isfinite(x[0]),"deesser finite");}check(e.reduction(Tools)>3,"deesser reduction");
   p.sat=true;e.prepare(sr);e.begin(p);for(int i=0;i<1000;++i){x[0]=std::sin(2*ceq::pi*1000*i/sr);e.process(Sat,x,1);check(std::isfinite(x[0]),"saturation finite");}
@@ -33,5 +50,5 @@ int main(){using namespace ddstrip;
   // Low-level signal should not fade in at playback start.
   Limiter clean;int cd=clean.prepare(sr);clean.configure(true,0,-1,100,sr);for(int i=0;i<cd+10;++i){Frame f{};f[0]=.05;clean.process(f,1);if(i>=cd)check(std::abs(f[0]-.05)<1e-10,"clean low-level delay");}
  }
- std::cout<<"PASS: order, bypass/PDC, 16-channel routing, gate, comp, deesser, saturation and 4x true peak ceiling\n";
+ std::cout<<"PASS: order, bypass/PDC, capacity-specific routing, gate, comp, deesser, saturation and 4x true peak ceiling\n";
 }
