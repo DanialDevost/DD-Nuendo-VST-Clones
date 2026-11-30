@@ -15,6 +15,12 @@ using Frame=std::array<double,maxChannels>;
 // Choice indices 0..15 correspond to 1..16 channels; index 16 follows
 // the negotiated main bus. Never infer width from silence.
 constexpr int allChannelsChoice=16;
+// REAPER may propose the same width for every VST3 input bus. Accept the
+// widened auxiliary arrangement but use only its first two detector pins.
+inline bool supportsBusWidths(int in,int out,int key){
+ return in>=1&&in<=maxChannels&&out==in&&key>=0&&key<=maxChannels;
+}
+inline int detectorChannels(int available){return std::clamp(available,0,2);}
 inline int activeChannels(int choice,int available){
  return std::min(std::clamp(available,0,maxChannels),choice==allChannelsChoice?maxChannels:std::clamp(choice+1,1,maxChannels));
 }

@@ -127,6 +127,8 @@ public:
   if(k[7]>.5f)for(int i=0;i<4;++i){const int j=8+i*5,t=int(k[j+4]);ceq::Band b{k[j]>.5f,k[j+1],k[j+2],k[j+3],t==0?ceq::Type::Bell:t==1?(i==0?ceq::Type::LowShelf:ceq::Type::HighShelf):(i==0?ceq::Type::HighPass:ceq::Type::LowPass)};c[i+2]=ceq::design(b,sampleRate());}
   return c;
  }
+ int mainPinCount()const{return negotiatedMain.load();}
+ int keyPinCount()const{return negotiatedKey.load();}
  int rackPage()const{return strip_embed::validPage(embeddedPage.load());}
  void setRackPage(int page){page=strip_embed::validPage(page);if(embeddedPage.exchange(page)!=page)updateHostDisplay();}
  ddstrip::Order order()const{return ddstrip::unpack(orderCode.load());}
@@ -148,22 +150,26 @@ public:
  void gesture(int i,bool start){if(i<0)return;for(auto s:{"hz","db"}){auto* p=param(i,s);if(start)p->beginChangeGesture();else p->endChangeGesture();}}
  void toggle(int i){auto* p=param(i,"on");p->beginChangeGesture();p->setValueNotifyingHost(p->getValue()>.5f?0.f:1.f);p->endChangeGesture();}
  void move(int i,float x,float y){set(i,"hz",float(ceq::xToHz(x)));auto t=band(i).type;if(t!=ceq::Type::HighPass&&t!=ceq::Type::LowPass)set(i,"db",jlimit(-24.f,24.f,(.5f-y)*48.f));}
- void prepareToPlay(double s,int)override{sr.store(s);cachedFilterKey=filterKey();cachedTarget=designFilters(cachedFilterKey);current=cachedTarget;state={};lastWidth=-1;preLevel=preTarget();keyRunning=false;const int latency=strip.prepare(s);keyDelay.prepare(latency);setLatencySamples(latency);for(auto& m:meters)m.store(0); }
+ void prepareToPlay(double s,int)override{negotiatedMain.store(getMainBusNumInputChannels());negotiatedKey.store(getChannelCountOfBus(true,1));sr.store(s);cachedFilterKey=filterKey();cachedTarget=designFilters(cachedFilterKey);current=cachedTarget;state={};lastWidth=-1;preLevel=preTarget();keyRunning=false;const int latency=strip.prepare(s);keyDelay.prepare(latency);setLatencySamples(latency);for(auto& m:meters)m.store(0); }
  void releaseResources()override{}
  bool isBusesLayoutSupported(const BusesLayout& l)const override{
   if(l.inputBuses.size()!=2||l.outputBuses.size()!=1)return false;
   const auto main=l.getMainInputChannelSet();const auto key=l.getChannelSet(true,1);
-  const bool keyOK=key.isDisabled()||key==AudioChannelSet::mono()||key==AudioChannelSet::stereo();
+  const auto out=l.getMainOutputChannelSet();
 #ifdef DDSTRIP_STEREO_ONLY
-  return main==AudioChannelSet::stereo()&&l.getMainOutputChannelSet()==main&&keyOK;
+  return main.size()==2&&ddstrip::supportsBusWidths(main.size(),out.size(),key.size());
 #else
-  return main==l.getMainOutputChannelSet()&&main.size()>=1&&main.size()<=ddstrip::maxChannels&&keyOK;
+  // Channel Strip is a numbered-pin insert, not a spatial decoder.
+  // REAPER can propose discrete/speaker sets of the same width, and can
+  // expand the aux bus along with the main bus. Rejecting either used to
+  // reject the whole arrangement even though the DSP can handle it.
+  return ddstrip::supportsBusWidths(main.size(),out.size(),key.size());
 #endif
  }
  bool supportsDoublePrecisionProcessing()const override{return true;}
  template<class T> void run(AudioBuffer<T>& b){
   ScopedNoDenormals no;const auto fk=filterKey();if(fk!=cachedFilterKey){cachedFilterKey=fk;cachedTarget=designFilters(fk);}const auto& target=cachedTarget;const auto gain=preTarget();const double a=1.-std::exp(-1./(.005*sampleRate()));auto program=getBusBuffer(b,false,0);auto key=getBusBuffer(b,true,1);
-  auto ptr=program.getArrayOfWritePointers();auto keyPtr=key.getArrayOfReadPointers();const int total=std::min(ddstrip::maxChannels,program.getNumChannels()),kn=key.getNumChannels();
+  auto ptr=program.getArrayOfWritePointers();auto keyPtr=key.getArrayOfReadPointers();const int total=std::min(ddstrip::maxChannels,program.getNumChannels()),kn=ddstrip::detectorChannels(key.getNumChannels());
 #ifdef DDSTRIP_STEREO_ONLY
   const int n=total;
 #else
@@ -208,7 +214,7 @@ public:
  if(!v.getChildWithProperty("id","processingChannels").isValid()){ValueTree width("PARAM");width.setProperty("id","processingChannels",nullptr);width.setProperty("value",ddstrip::allChannelsChoice,nullptr);v.appendChild(width,nullptr);}
  params.replaceState(v);}}
 private:
- std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};double preLevel=1.;int lastWidth=-1;bool keyRunning=false;FilterKey cachedFilterKey{};std::array<ceq::Coeff,12> cachedTarget{},current{};std::array<std::array<ceq::State,ddstrip::maxChannels>,12> state{};ddstrip::Engine strip;ddstrip::KeyDelay keyDelay;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
+ std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};std::atomic<int> negotiatedMain{2},negotiatedKey{2};double preLevel=1.;int lastWidth=-1;bool keyRunning=false;FilterKey cachedFilterKey{};std::array<ceq::Coeff,12> cachedTarget{},current{};std::array<std::array<ceq::State,ddstrip::maxChannels>,12> state{};ddstrip::Engine strip;ddstrip::KeyDelay keyDelay;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
 };
 // Original vector artwork inspired by the N8 Channel Settings reference.
 static const Colour panel(52,57,63), graphBG(17,21,24), ink(187,197,205), accent(62,126,49), muted(103,118,128), yellow(224,212,95);
@@ -326,7 +332,7 @@ public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x),stripPanel(x
  for(auto* b:std::array<ToggleButton*,5>{{&master,&preOn,&hcOn,&lcOn,&phase}})b->setVisible(!show);
  for(auto& sl:preSlider)sl.setVisible(!show);for(auto& cb:slopeBox)cb.setVisible(!show);for(auto& c:controls){c.on.setVisible(!show);c.type.setVisible(!show);for(auto& sl:c.slider)sl.setVisible(!show);}repaint();}
  ~Editor()override{stopTimer();setLookAndFeel(nullptr);}
- void timerCallback()override{phase.setButtonText(phase.getToggleState()?"Phase 180°":"Phase 0°");bool pre=preOn.getToggleState();hcOn.setEnabled(pre);lcOn.setEnabled(pre);phase.setEnabled(pre);for(int j=0;j<3;++j)preSlider[j].setEnabled(pre);for(auto& cb:slopeBox)cb.setEnabled(pre);for(int i=0;i<4;++i){auto type=p.band(i).type;controls[i].slider[0].setEnabled(type!=ceq::Type::HighPass&&type!=ceq::Type::LowPass);}}
+ void timerCallback()override{widthBox.setTooltip("Processing width (leading main pins). Negotiated main: "+String(p.mainPinCount())+" ch; sidechain: "+String(p.keyPinCount())+" ch (first two used). Change processing width while stopped.");phase.setButtonText(phase.getToggleState()?"Phase 180°":"Phase 0°");bool pre=preOn.getToggleState();hcOn.setEnabled(pre);lcOn.setEnabled(pre);phase.setEnabled(pre);for(int j=0;j<3;++j)preSlider[j].setEnabled(pre);for(auto& cb:slopeBox)cb.setEnabled(pre);for(int i=0;i<4;++i){auto type=p.band(i).type;controls[i].slider[0].setEnabled(type!=ceq::Type::HighPass&&type!=ceq::Type::LowPass);}}
  void resized()override{
  eqTab.setBounds(7,4,100,24);stripTab.setBounds(110,4,116,24);widthBox.setBounds(getWidth()-132,5,125,22);stripPanel.setBounds(5,32,getWidth()-10,getHeight()-37);
  graph.setBounds(7,36,getWidth()-14,258);master.setBounds(getWidth()-26,35,21,19);int x=10;preOn.setBounds(x,300,116,22);hcOn.setBounds(x+3,324,35,22);lcOn.setBounds(x+3,348,35,22);preSlider[0].setBounds(x+39,324,45,22);preSlider[1].setBounds(x+39,348,45,22);slopeBox[0].setBounds(x+85,324,40,22);slopeBox[1].setBounds(x+85,348,40,22);preSlider[2].setBounds(x+39,372,84,20);phase.setBounds(x+3,393,120,17);

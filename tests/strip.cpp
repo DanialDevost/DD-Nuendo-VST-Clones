@@ -20,6 +20,16 @@ static void testActivePath(){
 }
 static void testProcessingWidth(){
  using namespace ddstrip;
+ for(int n=1;n<=maxChannels;++n){
+  check(supportsBusWidths(n,n,0),"disabled key bus");
+  check(supportsBusWidths(n,n,1),"mono key bus");
+  check(supportsBusWidths(n,n,2),"stereo key bus");
+  check(supportsBusWidths(n,n,n),"host expands key with main bus");
+  check(!supportsBusWidths(n,n+1,2),"reject unequal main widths");
+ }
+ check(!supportsBusWidths(maxChannels+1,maxChannels+1,2),"reject oversized main");
+ check(!supportsBusWidths(2,2,maxChannels+1),"reject oversized aux");
+ check(detectorChannels(0)==0&&detectorChannels(1)==1&&detectorChannels(2)==2&&detectorChannels(16)==2,"only first two key pins feed detector");
  check(activeChannels(0,maxChannels)==1,"mono processing");
  check(activeChannels(1,maxChannels)==2,"stereo processing");
  check(activeChannels(allChannelsChoice,maxChannels)==maxChannels,"all main pins");
