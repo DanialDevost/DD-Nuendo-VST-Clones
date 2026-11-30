@@ -21,7 +21,7 @@ inline int activeChannels(int choice,int available){
 
 // A block-level plan avoids re-smoothing constant coefficients and skips
 // the five multiplies of a unity biquad while preserving its input/output
-// history for the next automation transition. Used only by the stereo build.
+// history for the next automation transition. Shared by both editions.
 struct StereoFilterPlan {
  std::array<bool,12> unity{};
  std::array<int,12> moving{};int count=0;
@@ -56,6 +56,23 @@ struct Settings{
  double satDrive=6,satMix=100,satOutput=0;
  double limitInput=0,limitCeiling=-1,limitRelease=100;
 };
+// Disabled processors never enter the per-sample processing plan.
+enum Step : int { DelayOnly=Count, EqHistory };
+struct ActivePath {
+ std::array<int,Count> steps{};int count=0;
+ static ActivePath make(const Order& path,const Settings& p,bool eqActive){
+  ActivePath a;
+  for(int m:path){int step=-1;switch(m){
+   case Gate:if(p.gate)step=Gate;break;
+   case Comp:if(p.comp)step=Comp;break;
+   case Eq:step=eqActive?int(Eq):int(EqHistory);break;
+   case Tools:if(p.tools)step=Tools;break;
+   case Sat:if(p.sat)step=Sat;break;
+   case Limit:step=p.limit?int(Limit):int(DelayOnly);break;
+   default:break;
+  }if(step>=0)a.steps[a.count++]=step;}return a;
+ }
+};
 // Four phases of a normalized 16-tap windowed-sinc interpolation model.
 // At phase 0 the reconstruction is exactly a delayed original sample.
 struct TruePeakModel{
@@ -78,16 +95,23 @@ class Limiter{
 public:
  int prepare(double sr){delay=std::max(TruePeakModel::taps,int(std::ceil(sr*.005)));ring.assign(std::size_t(delay+1),Frame{});queue.assign(std::size_t(delay+2),Entry{});frame=head=tail=0;warm=0;lastActive=-1;gain=1;on=wasOn=false;return delay;}
  int latency()const{return delay;}
- void configure(bool active,double inDb,double ceilDb,double rel,double sr){on=active;input=lin(inDb);ceiling=lin(ceilDb-.1);release=pole(rel,sr);}
+ void configure(bool active,double inDb,double ceilDb,double rel,double sr){on=active;if(active){input=lin(inDb);ceiling=lin(ceilDb-.1);release=pole(rel,sr);}}
+ // Same ring and latency as the active limiter, no peak detection or gain.
+ void delayOnly(Frame& x,int total){
+  if(ring.empty())return;
+  if(wasOn){head=tail=0;wasOn=false;gain=1;warm=0;}lastActive=-1;
+  const auto cap=ring.size(),write=std::size_t(frame%cap),read=(write+1==cap?0:write+1);
+  for(int ch=0;ch<total;++ch){const double in=x[ch];x[ch]=ring[read][ch];ring[write][ch]=in;}++frame;
+ }
  double process(Frame& x,int n,int total=-1){
   if(ring.empty())return 0;
   n=std::clamp(n,0,maxChannels);total=total<0?n:std::clamp(total,n,maxChannels);
+  if(!on){delayOnly(x,total);return 0.;}
   // The ring carries the entire host main bus. Only the active subset
   // participates in detection and gain reduction; remaining pins are delay-only.
   const bool widthChanged=lastActive>=0&&lastActive!=n;lastActive=n;
   const auto cap=ring.size();ring[frame%cap]=x;
   Frame out{};if(frame>=std::uint64_t(delay))out=ring[(frame-delay)%cap];
-  if(!on){head=tail=0;wasOn=false;gain=1;x=out;++frame;return 0;}
   if(!wasOn||widthChanged){head=tail=0;gain=input;warm=frame>0?delay:0;wasOn=true;}
   double bound=peak(x,n);
   // Each phase covers the previous sixteen input samples. Use signed sums
@@ -117,11 +141,12 @@ class KeyDelay {
  std::vector<double> ring;std::size_t pos=0;
 public:
  void prepare(int samples){ring.assign(std::size_t(std::max(0,samples)),0.);pos=0;}
+ void clear(){std::fill(ring.begin(),ring.end(),0.);pos=0;}
  double tick(double key){if(ring.empty())return key;double delayed=ring[pos];ring[pos]=key;if(++pos==ring.size())pos=0;return delayed;}
 };
 inline bool limiterBeforeComp(const Order& path){for(int m:path){if(m==Limit)return true;if(m==Comp)return false;}return false;}
 class Engine {
- double sr=48000;Settings p{};
+ double sr=48000;Settings p{};bool configured=false;
  double gateGain=1,compGain=1,deGain=1;
  bool gateOpen=true;int hold=0;
  double gateAtk=1,gateRel=1,gateFloor=1,gateThresh=0,gateClose=0;
@@ -133,13 +158,22 @@ class Engine {
  std::array<double,Count> meters{};
  void meter(int m,double v){meters[m]=std::max(meters[m],std::clamp(v,0.,60.));}
 public:
- int prepare(double sampleRate){sr=std::max(1000.,sampleRate);gateGain=compGain=deGain=1;gateOpen=true;hold=0;deState={};dcX={};dcY={};meters={};return limiter.prepare(sr);}
+ int prepare(double sampleRate){configured=false;p={};sr=std::max(1000.,sampleRate);gateGain=compGain=deGain=1;gateOpen=true;hold=0;deState={};dcX={};dcY={};meters={};return limiter.prepare(sr);}
  void begin(const Settings& s){
-  if(p.tools&&!s.tools)deState={};if(p.sat&&!s.sat){dcX={};dcY={};}p=s;meters={};gateAtk=pole(p.gateAttack,sr);gateRel=pole(p.gateRelease,sr);gateFloor=lin(-p.gateRange);gateThresh=lin(p.gateThreshold);gateClose=lin(p.gateThreshold-3);
-  compAtk=pole(p.compAttack,sr);compRel=pole(p.compRelease,sr);makeup=lin(p.compMakeup);deAtk=pole(p.deAttack,sr);deRel=pole(p.deRelease,sr);deThresh=lin(p.deThreshold);
-  deHP=ceq::design({true,p.deFreq,0,.70710678,ceq::Type::HighPass},sr);satDrive=lin(p.satDrive);satMix=std::clamp(p.satMix*.01,0.,1.);satOut=lin(p.satOutput);dcPole=std::exp(-2.*ceq::pi*10./sr);
-  limiter.configure(p.limit,p.limitInput,p.limitCeiling,p.limitRelease,sr);
+  if(!s.gate){gateGain=1;gateOpen=true;hold=0;}if(!s.comp)compGain=1;
+  if(!s.tools){deGain=1;if(p.tools)deState={};}if(!s.sat&&p.sat){dcX={};dcY={};}
+  if(s.gate&&(!configured||!p.gate||s.gateAttack!=p.gateAttack||s.gateRelease!=p.gateRelease||s.gateRange!=p.gateRange||s.gateThreshold!=p.gateThreshold)){
+   gateAtk=pole(s.gateAttack,sr);gateRel=pole(s.gateRelease,sr);gateFloor=lin(-s.gateRange);gateThresh=lin(s.gateThreshold);gateClose=lin(s.gateThreshold-3);}
+  if(s.comp&&(!configured||!p.comp||s.compAttack!=p.compAttack||s.compRelease!=p.compRelease||s.compMakeup!=p.compMakeup)){
+   compAtk=pole(s.compAttack,sr);compRel=pole(s.compRelease,sr);makeup=lin(s.compMakeup);}
+  if(s.tools&&(!configured||!p.tools||s.deAttack!=p.deAttack||s.deRelease!=p.deRelease||s.deThreshold!=p.deThreshold||s.deFreq!=p.deFreq)){
+   deAtk=pole(s.deAttack,sr);deRel=pole(s.deRelease,sr);deThresh=lin(s.deThreshold);deHP=ceq::design({true,s.deFreq,0,.70710678,ceq::Type::HighPass},sr);}
+  if(s.sat&&(!configured||!p.sat||s.satDrive!=p.satDrive||s.satMix!=p.satMix||s.satOutput!=p.satOutput)){
+   satDrive=lin(s.satDrive);satMix=std::clamp(s.satMix*.01,0.,1.);satOut=lin(s.satOutput);dcPole=std::exp(-2.*ceq::pi*10./sr);}
+  if(!configured||s.limit!=p.limit||(s.limit&&(s.limitInput!=p.limitInput||s.limitCeiling!=p.limitCeiling||s.limitRelease!=p.limitRelease)))limiter.configure(s.limit,s.limitInput,s.limitCeiling,s.limitRelease,sr);
+  p=s;configured=true;meters={};
  }
+ void delayOnly(Frame& x,int total){limiter.delayOnly(x,total);}
  double reduction(int m)const{return meters[m];}
  void clearChannels(int from,int to){for(int ch=std::max(0,from);ch<std::min(to,maxChannels);++ch){deState[ch]={};dcX[ch]=dcY[ch]=0.;}}
  void process(int m,Frame& x,int n,double externalPeak=0.,int total=-1){

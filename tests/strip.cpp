@@ -2,6 +2,22 @@
 #include <iostream>
 #include <cstdlib>
 void check(bool b,const char* what){if(!b){std::cerr<<"FAIL: "<<what<<"\n";std::exit(1);}}
+static void testActivePath(){
+ using namespace ddstrip;
+ Settings p;auto idle=ActivePath::make(defaultOrder,p,false);check(idle.count==2&&idle.steps[0]==EqHistory&&idle.steps[1]==DelayOnly,"idle path only history and delay");
+ p.comp=true;auto usual=ActivePath::make(defaultOrder,p,true);check(usual.count==3&&usual.steps[0]==Comp&&usual.steps[1]==Eq&&usual.steps[2]==DelayOnly,"EQ compressor path");
+ auto reordered=move(defaultOrder,5,0);auto path=ActivePath::make(reordered,p,true);check(path.steps[0]==DelayOnly&&path.steps[1]==Comp,"delay preserves order");
+ for(int i=0;i<32;++i){Settings st;st.gate=(i&1)!=0;st.comp=(i&2)!=0;st.tools=(i&4)!=0;st.sat=(i&8)!=0;st.limit=(i&16)!=0;auto a=ActivePath::make(reordered,st,true);check(a.count==2+int(st.gate)+int(st.comp)+int(st.tools)+int(st.sat),"disabled modules excluded");}
+ Engine ref,opt;ref.prepare(48000);opt.prepare(48000);
+ for(int block=0;block<80;++block){Settings st;st.comp=block%7<4;st.gate=block%11<3;st.tools=block%9<3;st.sat=block%13<3;st.limit=block%19<8;st.compExternal=block%3==0;st.compThreshold=-18-block%6;st.deFreq=5000+100*(block%5);st.limitCeiling=-1.-block%4;const auto order=block%2?defaultOrder:reordered;const auto a=ActivePath::make(order,st,false);ref.begin(st);opt.begin(st);
+  for(int j=0;j<96;++j){Frame x{};for(int ch=0;ch<maxChannels;++ch)x[ch]=.8*std::sin(.01*(block*96+j)*(ch+1));Frame y=x;const double key=.5*std::abs(std::sin(.02*(block*96+j)));
+   for(int m:order)ref.process(m,x,2,key,maxChannels);
+   for(int k=0;k<a.count;++k){int m=a.steps[k];if(m==DelayOnly)opt.delayOnly(y,maxChannels);else if(m!=EqHistory)opt.process(m,y,2,key,maxChannels);}
+   for(int ch=0;ch<maxChannels;++ch)check(std::abs(x[ch]-y[ch])<1e-12,"active path matches full path");
+  }for(int m=0;m<Count;++m)check(std::abs(ref.reduction(m)-opt.reduction(m))<1e-12,"active path meters match");
+ }
+ KeyDelay key;key.prepare(3);key.tick(.8);key.clear();for(int i=0;i<4;++i)check(key.tick(0.)==0.,"sidechain history reset");
+}
 static void testProcessingWidth(){
  using namespace ddstrip;
  check(activeChannels(0,maxChannels)==1,"mono processing");
@@ -38,7 +54,7 @@ static void testFilterPlan(){
  }
  check(plan.count==0&&plan.unity[4],"filter returns to idle fast path");
 }
-int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();
+int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();
  for(int a=0;a<Count;++a)for(int b=0;b<Count;++b){auto o=move(defaultOrder,a,b);check(o[b]==defaultOrder[a],"move");check(unpack(pack(o))==o,"order round-trip");}
  check(unpack(0)==defaultOrder,"invalid order fallback");
  check(!limiterBeforeComp(defaultOrder),"default key undelayed");check(limiterBeforeComp(move(defaultOrder,5,0)),"limiter before compressor key alignment");
