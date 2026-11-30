@@ -57,7 +57,7 @@ private:
 class MeterParam final : public AudioParameterFloat {
 public: MeterParam(const char* id,const char* name,float range):AudioParameterFloat(ParameterID{id,1},name,NormalisableRange<float>(0,range),0){} bool isAutomatable() const override{return false;} };
 class WidthParam final : public AudioParameterChoice {
-public: WidthParam(const StringArray& choices):AudioParameterChoice(ParameterID{"processingChannels",1},"Processing Channels",choices,1){}
+public: WidthParam(const StringArray& choices):AudioParameterChoice(ParameterID{"processingChannels",1},"Processing Channels",choices,ddstrip::allChannelsChoice){}
  bool isAutomatable()const override{return false;}
 };
 class EQ final : public AudioProcessor, private Timer {
@@ -170,11 +170,7 @@ public:
  template<class T> void run(AudioBuffer<T>& b){
   ScopedNoDenormals no;const auto fk=filterKey();if(fk!=cachedFilterKey){cachedFilterKey=fk;cachedTarget=designFilters(fk);}const auto& target=cachedTarget;const auto gain=preTarget();const double a=1.-std::exp(-1./(.005*sampleRate()));auto program=getBusBuffer(b,false,0);auto key=getBusBuffer(b,true,1);
   auto ptr=program.getArrayOfWritePointers();auto keyPtr=key.getArrayOfReadPointers();const int total=std::min(ddstrip::maxChannels,program.getNumChannels()),kn=ddstrip::detectorChannels(key.getNumChannels());
-#ifdef DDSTRIP_STEREO_ONLY
-  const int n=total;
-#else
-  const int n=ddstrip::activeChannels(int(pre("processingChannels")),total);
-#endif
+  const int n=total; // Always process the entire negotiated main bus.
   if(lastWidth!=n){const int lo=lastWidth<0?0:std::min(lastWidth,n),hi=lastWidth<0?ddstrip::maxChannels:std::max(lastWidth,n);for(auto& stage:state)for(int ch=lo;ch<hi;++ch)stage[ch]={};strip.clearChannels(lo,hi);lastWidth=n;}const auto path=order();const auto settings=stripSettings(true);strip.begin(settings);const bool useKey=settings.comp&&settings.compExternal&&kn>0;const bool delayedKey=useKey&&ddstrip::limiterBeforeComp(path);
   if(useKey&&!keyRunning)keyDelay.clear();keyRunning=useKey;
   ddstrip::StereoFilterPlan plan;plan.begin(current,target);
@@ -210,8 +206,8 @@ public:
  bool hasEditor()const override{return true;}AudioProcessorEditor* createEditor()override;
  VST3ClientExtensions* getVST3ClientExtensions()override{return &embed;}
  void getStateInformation(MemoryBlock& b)override{auto stateCopy=params.copyState();stateCopy.setProperty("stripOrder",orderCode.load(),nullptr);stateCopy.setProperty("embeddedPage",rackPage(),nullptr);if(auto x=stateCopy.createXml())copyXmlToBinary(*x,b);}
- void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n);x&&x->hasTagName(params.state.getType())){auto v=ValueTree::fromXml(*x);orderCode.store(ddstrip::pack(ddstrip::unpack(int(v.getProperty("stripOrder",ddstrip::pack(ddstrip::defaultOrder))))));embeddedPage.store(strip_embed::validPage(int(v.getProperty("embeddedPage",ddstrip::Comp))));// Old sessions used every negotiated main channel. Preserve that behavior.
- if(!v.getChildWithProperty("id","processingChannels").isValid()){ValueTree width("PARAM");width.setProperty("id","processingChannels",nullptr);width.setProperty("value",ddstrip::allChannelsChoice,nullptr);v.appendChild(width,nullptr);}
+ void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n);x&&x->hasTagName(params.state.getType())){auto v=ValueTree::fromXml(*x);orderCode.store(ddstrip::pack(ddstrip::unpack(int(v.getProperty("stripOrder",ddstrip::pack(ddstrip::defaultOrder))))));embeddedPage.store(strip_embed::validPage(int(v.getProperty("embeddedPage",ddstrip::Comp))));// Keep the obsolete width parameter ID for compatibility; it no longer controls DSP.
+ auto width=v.getChildWithProperty("id","processingChannels");if(!width.isValid()){width=ValueTree("PARAM");width.setProperty("id","processingChannels",nullptr);v.appendChild(width,nullptr);}width.setProperty("value",ddstrip::allChannelsChoice,nullptr);
  params.replaceState(v);}}
 private:
  std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};std::atomic<int> negotiatedMain{2},negotiatedKey{2};double preLevel=1.;int lastWidth=-1;bool keyRunning=false;FilterKey cachedFilterKey{};std::array<ceq::Coeff,12> cachedTarget{},current{};std::array<std::array<ceq::State,ddstrip::maxChannels>,12> state{};ddstrip::Engine strip;ddstrip::KeyDelay keyDelay;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
@@ -310,7 +306,7 @@ public:
 class Editor final:public AudioProcessorEditor,private Timer {
  using SA=AudioProcessorValueTreeState::SliderAttachment;using BA=AudioProcessorValueTreeState::ButtonAttachment;using CA=AudioProcessorValueTreeState::ComboBoxAttachment;
  EQ& p;ChannelLook lf;Graph graph;ToggleButton master{""},preOn{"PRE"},hcOn{"HC"},lcOn{"LC"},phase{"Phase 0°"};std::array<Slider,3> preSlider;std::array<std::unique_ptr<SA>,3> preA;std::array<ComboBox,2> slopeBox;std::array<std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment>,2> slopeA;std::array<std::unique_ptr<BA>,5> buttons;
- struct Controls{ToggleButton on;ComboBox type;std::array<Slider,3> slider;std::array<std::unique_ptr<SA>,3> a;std::unique_ptr<BA> b;std::unique_ptr<CA> c;};std::array<Controls,4> controls;TextButton eqTab{"Equalizer"},stripTab{"Channel Strip"};StripPanel stripPanel;bool stripShown=false;ComboBox widthBox;std::unique_ptr<CA> widthAttachment;
+ struct Controls{ToggleButton on;ComboBox type;std::array<Slider,3> slider;std::array<std::unique_ptr<SA>,3> a;std::unique_ptr<BA> b;std::unique_ptr<CA> c;};std::array<Controls,4> controls;TextButton eqTab{"Equalizer"},stripTab{"Channel Strip"};StripPanel stripPanel;bool stripShown=false;
  void slider(Slider& s,const String& name,const String& suffix,double reset){s.setName(name);s.setSliderStyle(Slider::LinearHorizontal);s.setTextBoxStyle(Slider::NoTextBox,false,0,0);s.setSliderSnapsToMousePosition(false);s.setVelocityBasedMode(false);s.setMouseDragSensitivity(220);s.setTextValueSuffix(suffix);s.setNumDecimalPlacesToDisplay(name=="Frequency"?0:name=="Q"?2:1);s.setDoubleClickReturnValue(true,reset);s.setTooltip(name+" — drag or scroll; double-click to reset");addAndMakeVisible(s);}
 public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x),stripPanel(x,[this]{showStrip(false);}){
  lf.setColour(ComboBox::textColourId,ink);lf.setColour(PopupMenu::backgroundColourId,panel);lf.setColour(PopupMenu::textColourId,ink);lf.setColour(PopupMenu::highlightedBackgroundColourId,Colour(59,83,56));setLookAndFeel(&lf);addAndMakeVisible(graph);
@@ -320,24 +316,18 @@ public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x),stripPanel(x
  const char* names[]={"1  LO","2  LMF","3  HMF","4  HI"};const char* ids[]={"db","hz","q"};for(int i=0;i<4;++i){auto& c=controls[i];c.on.setButtonText(names[i]);addAndMakeVisible(c.on);c.b=std::make_unique<BA>(p.params,EQ::id(i,"on"),c.on);
  if(i==0||i==3){c.type.addItemList(i==0?StringArray{"Bell","Shelf","Cut"}:StringArray{"Bell","Shelf","Cut"},1);c.c=std::make_unique<CA>(p.params,EQ::id(i,"type"),c.type);}else{c.type.addItem("Bell",1);c.type.setSelectedId(1);c.type.setEnabled(false);}addAndMakeVisible(c.type);for(int j=0;j<3;++j){auto& s=c.slider[j];slider(s,j==0?"Gain":j==1?"Frequency":"Q",j==0?" dB":j==1?" Hz":"",j==0?0:j==1?std::array<double,4>{100,500,2000,10000}[i]:.707);c.a[j]=std::make_unique<SA>(p.params,EQ::id(i,ids[j]),s);}}
  addAndMakeVisible(eqTab);addAndMakeVisible(stripTab);addChildComponent(stripPanel);
- widthBox.addItemList(EQ::widthChoices(),1);widthBox.setTooltip("Number of leading main channels to process. Remaining pins are delay-only. Change while stopped.");addAndMakeVisible(widthBox);
-#ifdef DDSTRIP_STEREO_ONLY
- widthBox.setSelectedId(2,dontSendNotification);widthBox.setEnabled(false);
-#else
- widthAttachment=std::make_unique<CA>(p.params,"processingChannels",widthBox);
-#endif
  eqTab.onClick=[this]{showStrip(false);};stripTab.onClick=[this]{showStrip(true);};
  setSize(690,415);showStrip(false);startTimerHz(15);}
  void showStrip(bool show){stripShown=show;eqTab.setToggleState(!show,dontSendNotification);stripTab.setToggleState(show,dontSendNotification);stripPanel.setVisible(show);graph.setVisible(!show);
  for(auto* b:std::array<ToggleButton*,5>{{&master,&preOn,&hcOn,&lcOn,&phase}})b->setVisible(!show);
  for(auto& sl:preSlider)sl.setVisible(!show);for(auto& cb:slopeBox)cb.setVisible(!show);for(auto& c:controls){c.on.setVisible(!show);c.type.setVisible(!show);for(auto& sl:c.slider)sl.setVisible(!show);}repaint();}
  ~Editor()override{stopTimer();setLookAndFeel(nullptr);}
- void timerCallback()override{widthBox.setTooltip("Processing width (leading main pins). Negotiated main: "+String(p.mainPinCount())+" ch; sidechain: "+String(p.keyPinCount())+" ch (first two used). Change processing width while stopped.");phase.setButtonText(phase.getToggleState()?"Phase 180°":"Phase 0°");bool pre=preOn.getToggleState();hcOn.setEnabled(pre);lcOn.setEnabled(pre);phase.setEnabled(pre);for(int j=0;j<3;++j)preSlider[j].setEnabled(pre);for(auto& cb:slopeBox)cb.setEnabled(pre);for(int i=0;i<4;++i){auto type=p.band(i).type;controls[i].slider[0].setEnabled(type!=ceq::Type::HighPass&&type!=ceq::Type::LowPass);}}
+ void timerCallback()override{phase.setButtonText(phase.getToggleState()?"Phase 180°":"Phase 0°");bool pre=preOn.getToggleState();hcOn.setEnabled(pre);lcOn.setEnabled(pre);phase.setEnabled(pre);for(int j=0;j<3;++j)preSlider[j].setEnabled(pre);for(auto& cb:slopeBox)cb.setEnabled(pre);for(int i=0;i<4;++i){auto type=p.band(i).type;controls[i].slider[0].setEnabled(type!=ceq::Type::HighPass&&type!=ceq::Type::LowPass);}}
  void resized()override{
- eqTab.setBounds(7,4,100,24);stripTab.setBounds(110,4,116,24);widthBox.setBounds(getWidth()-132,5,125,22);stripPanel.setBounds(5,32,getWidth()-10,getHeight()-37);
+ eqTab.setBounds(7,4,100,24);stripTab.setBounds(110,4,116,24);stripPanel.setBounds(5,32,getWidth()-10,getHeight()-37);
  graph.setBounds(7,36,getWidth()-14,258);master.setBounds(getWidth()-26,35,21,19);int x=10;preOn.setBounds(x,300,116,22);hcOn.setBounds(x+3,324,35,22);lcOn.setBounds(x+3,348,35,22);preSlider[0].setBounds(x+39,324,45,22);preSlider[1].setBounds(x+39,348,45,22);slopeBox[0].setBounds(x+85,324,40,22);slopeBox[1].setBounds(x+85,348,40,22);preSlider[2].setBounds(x+39,372,84,20);phase.setBounds(x+3,393,120,17);
  for(int i=0;i<4;++i){x=145+i*134;auto& c=controls[i];c.on.setBounds(x,300,73,22);c.type.setBounds(x+74,302,53,18);for(int j=0;j<3;++j)c.slider[j].setBounds(x+4,324+j*26,120,24);}}
- void paint(Graphics& g)override{g.fillAll(panel);g.setColour(Colour(83,93,100));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.f),4,1.2f);g.setColour(muted);g.setFont(11.f);g.drawText("PROCESSING CH",getWidth()-230,5,94,22,Justification::centredRight);if(stripShown){g.setFont(10.5f);g.drawText("Drag headers to reorder",232,4,220,24,Justification::centredLeft);return;}for(int i=0;i<5;++i){int x=i==0?7:142+(i-1)*134;g.setColour(Colour(45,54,60));g.fillRoundedRectangle(float(x),297,131,114,2);g.setColour(Colour(75,87,94));g.drawRoundedRectangle(float(x),297,131,114,2,.8f);}g.setColour(ink);g.setFont(11.f);g.drawText("Gain",13,372,33,20,Justification::centredLeft);}
+ void paint(Graphics& g)override{g.fillAll(panel);g.setColour(Colour(83,93,100));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.f),4,1.2f);g.setColour(muted);g.setFont(11.f);g.drawText(String(p.mainPinCount())+" CH  /  SC "+String(p.keyPinCount()),getWidth()-160,5,150,22,Justification::centredRight);if(stripShown){g.setFont(10.5f);g.drawText("Drag headers to reorder",232,4,220,24,Justification::centredLeft);return;}for(int i=0;i<5;++i){int x=i==0?7:142+(i-1)*134;g.setColour(Colour(45,54,60));g.fillRoundedRectangle(float(x),297,131,114,2);g.setColour(Colour(75,87,94));g.drawRoundedRectangle(float(x),297,131,114,2,.8f);}g.setColour(ink);g.setFont(11.f);g.drawText("Gain",13,372,33,20,Justification::centredLeft);}
 
 };
 AudioProcessorEditor* EQ::createEditor(){return new Editor(*this);}
