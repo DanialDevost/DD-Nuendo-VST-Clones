@@ -56,9 +56,14 @@ private:
 };
 class MeterParam final : public AudioParameterFloat {
 public: MeterParam(const char* id,const char* name,float range):AudioParameterFloat(ParameterID{id,1},name,NormalisableRange<float>(0,range),0){} bool isAutomatable() const override{return false;} };
+class WidthParam final : public AudioParameterChoice {
+public: WidthParam(const StringArray& choices):AudioParameterChoice(ParameterID{"processingChannels",1},"Processing Channels",choices,1){}
+ bool isAutomatable()const override{return false;}
+};
 class EQ final : public AudioProcessor, private Timer {
 public:
  static String id(int i,const char* suffix){return "b"+String(i+1)+suffix;}
+ static StringArray widthChoices(){StringArray a{"Mono","Stereo"};for(int n=3;n<=16;++n)a.add(String(n)+" ch");a.add("All main pins");return a;}
  static AudioProcessorValueTreeState::ParameterLayout layout(){AudioProcessorValueTreeState::ParameterLayout l;
  l.add(std::make_unique<AudioParameterBool>(ParameterID{"eqOn",1},"EQ Enabled",true));
  const double defaults[]={100,500,2000,10000}; const char* names[]={"Low","Low Mid","High Mid","High"};
@@ -87,6 +92,7 @@ public:
  l.add(std::make_unique<AudioParameterChoice>(ParameterID{"preLCSlope",1},"Pre Low Cut Slope",StringArray{"6 dB/Oct","12 dB/Oct","24 dB/Oct","36 dB/Oct","48 dB/Oct"},1));
  l.add(std::make_unique<AudioParameterChoice>(ParameterID{"preHCSlope",1},"Pre High Cut Slope",StringArray{"6 dB/Oct","12 dB/Oct","24 dB/Oct","36 dB/Oct","48 dB/Oct"},1));
  l.add(std::make_unique<AudioParameterBool>(ParameterID{"compExternal",1},"Comp External Sidechain",false));
+ l.add(std::make_unique<WidthParam>(widthChoices()));
  return l;}
  AudioProcessorValueTreeState params{*this,nullptr,"ChannelStripState",layout()};
  EQ():AudioProcessor(BusesProperties().withInput("Input",AudioChannelSet::stereo(),true).withInput("Sidechain",AudioChannelSet::stereo(),true).withOutput("Output",AudioChannelSet::stereo(),true)),embed(*this){global=params.getRawParameterValue("eqOn");for(int i=0;i<4;++i){on[i]=params.getRawParameterValue(id(i,"on"));hz[i]=params.getRawParameterValue(id(i,"hz"));db[i]=params.getRawParameterValue(id(i,"db"));q[i]=params.getRawParameterValue(id(i,"q"));type[i]=(i==0||i==3)?params.getRawParameterValue(id(i,"type")):nullptr;}startTimerHz(30);}
@@ -135,7 +141,7 @@ public:
  void gesture(int i,bool start){if(i<0)return;for(auto s:{"hz","db"}){auto* p=param(i,s);if(start)p->beginChangeGesture();else p->endChangeGesture();}}
  void toggle(int i){auto* p=param(i,"on");p->beginChangeGesture();p->setValueNotifyingHost(p->getValue()>.5f?0.f:1.f);p->endChangeGesture();}
  void move(int i,float x,float y){set(i,"hz",float(ceq::xToHz(x)));auto t=band(i).type;if(t!=ceq::Type::HighPass&&t!=ceq::Type::LowPass)set(i,"db",jlimit(-24.f,24.f,(.5f-y)*48.f));}
- void prepareToPlay(double s,int)override{sr.store(s);current=coeffs();state={};preLevel=preTarget();const int latency=strip.prepare(s);keyDelay.prepare(latency);setLatencySamples(latency);for(auto& m:meters)m.store(0); }
+ void prepareToPlay(double s,int)override{sr.store(s);current=coeffs();state={};lastWidth=-1;preLevel=preTarget();const int latency=strip.prepare(s);keyDelay.prepare(latency);setLatencySamples(latency);for(auto& m:meters)m.store(0); }
  void releaseResources()override{}
  bool isBusesLayoutSupported(const BusesLayout& l)const override{
   if(l.inputBuses.size()!=2||l.outputBuses.size()!=1)return false;
@@ -150,25 +156,24 @@ public:
  bool supportsDoublePrecisionProcessing()const override{return true;}
  template<class T> void run(AudioBuffer<T>& b){
   ScopedNoDenormals no;const auto target=coeffs();const auto gain=preTarget();const double a=1.-std::exp(-1./(.005*sampleRate()));auto program=getBusBuffer(b,false,0);auto key=getBusBuffer(b,true,1);
-  auto ptr=program.getArrayOfWritePointers();auto keyPtr=key.getArrayOfReadPointers();const int n=std::min(ddstrip::maxChannels,program.getNumChannels()),kn=key.getNumChannels();const auto path=order();const auto settings=stripSettings();strip.begin(settings);const bool delayedKey=ddstrip::limiterBeforeComp(path);
+  auto ptr=program.getArrayOfWritePointers();auto keyPtr=key.getArrayOfReadPointers();const int total=std::min(ddstrip::maxChannels,program.getNumChannels()),kn=key.getNumChannels();
 #ifdef DDSTRIP_STEREO_ONLY
+  const int n=total;
+#else
+  const int n=ddstrip::activeChannels(int(pre("processingChannels")),total);
+#endif
+  if(lastWidth!=n){const int lo=lastWidth<0?0:std::min(lastWidth,n),hi=lastWidth<0?ddstrip::maxChannels:std::max(lastWidth,n);for(auto& stage:state)for(int ch=lo;ch<hi;++ch)stage[ch]={};strip.clearChannels(lo,hi);lastWidth=n;}const auto path=order();const auto settings=stripSettings();strip.begin(settings);const bool delayedKey=ddstrip::limiterBeforeComp(path);
   ddstrip::StereoFilterPlan plan;plan.begin(current,target);
   auto tick=[&](int i,int ch,double v){return plan.tick(i,state[i][ch],v,current[i]);};
-#else
-  auto tick=[&](int i,int ch,double v){return state[i][ch].tick(v,current[i]);};
-#endif
   for(int j=0;j<b.getNumSamples();++j){
    double keyPeak=0.;for(int k=0;k<kn;++k)keyPeak=std::max(keyPeak,std::abs(double(keyPtr[k][j])));
    const double aligned=keyDelay.tick(keyPeak);const double detector=delayedKey?aligned:keyPeak;
    preLevel+=(gain-preLevel)*a;
-#ifdef DDSTRIP_STEREO_ONLY
    plan.advance(current,target,a);
-#else
-   for(int i=0;i<12;++i)ceq::approach(current[i],target[i],a);
-#endif
    ddstrip::Frame x{};for(int ch=0;ch<n;++ch){double v=ptr[ch][j]*preLevel;for(int i=0;i<2;++i)v=tick(i,ch,v);for(int i=6;i<12;++i)v=tick(i,ch,v);x[ch]=v;}
-   for(int m:path){if(m==ddstrip::Eq){for(int ch=0;ch<n;++ch)for(int i=2;i<6;++i)x[ch]=tick(i,ch,x[ch]);}else strip.process(m,x,n,detector);}
-   for(int ch=0;ch<n;++ch)ptr[ch][j]=T(x[ch]);
+   for(int ch=n;ch<total;++ch)x[ch]=ptr[ch][j];
+   for(int m:path){if(m==ddstrip::Eq){for(int ch=0;ch<n;++ch)for(int i=2;i<6;++i)x[ch]=tick(i,ch,x[ch]);}else strip.process(m,x,n,detector,total);}
+   for(int ch=0;ch<total;++ch)ptr[ch][j]=T(x[ch]);
   }
   for(int m=0;m<ddstrip::Count;++m)meters[m].store(float(strip.reduction(m)));
  }
@@ -180,9 +185,11 @@ public:
  bool hasEditor()const override{return true;}AudioProcessorEditor* createEditor()override;
  VST3ClientExtensions* getVST3ClientExtensions()override{return &embed;}
  void getStateInformation(MemoryBlock& b)override{auto stateCopy=params.copyState();stateCopy.setProperty("stripOrder",orderCode.load(),nullptr);stateCopy.setProperty("embeddedPage",rackPage(),nullptr);if(auto x=stateCopy.createXml())copyXmlToBinary(*x,b);}
- void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n);x&&x->hasTagName(params.state.getType())){auto v=ValueTree::fromXml(*x);orderCode.store(ddstrip::pack(ddstrip::unpack(int(v.getProperty("stripOrder",ddstrip::pack(ddstrip::defaultOrder))))));embeddedPage.store(strip_embed::validPage(int(v.getProperty("embeddedPage",ddstrip::Comp))));params.replaceState(v);}}
+ void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n);x&&x->hasTagName(params.state.getType())){auto v=ValueTree::fromXml(*x);orderCode.store(ddstrip::pack(ddstrip::unpack(int(v.getProperty("stripOrder",ddstrip::pack(ddstrip::defaultOrder))))));embeddedPage.store(strip_embed::validPage(int(v.getProperty("embeddedPage",ddstrip::Comp))));// Old sessions used every negotiated main channel. Preserve that behavior.
+ if(!v.getChildWithProperty("id","processingChannels").isValid()){ValueTree width("PARAM");width.setProperty("id","processingChannels",nullptr);width.setProperty("value",ddstrip::allChannelsChoice,nullptr);v.appendChild(width,nullptr);}
+ params.replaceState(v);}}
 private:
- std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};double preLevel=1.;std::array<ceq::Coeff,12> current{};std::array<std::array<ceq::State,ddstrip::maxChannels>,12> state{};ddstrip::Engine strip;ddstrip::KeyDelay keyDelay;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
+ std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};double preLevel=1.;int lastWidth=-1;std::array<ceq::Coeff,12> current{};std::array<std::array<ceq::State,ddstrip::maxChannels>,12> state{};ddstrip::Engine strip;ddstrip::KeyDelay keyDelay;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
 };
 // Original vector artwork inspired by the N8 Channel Settings reference.
 static const Colour panel(52,57,63), graphBG(17,21,24), ink(187,197,205), accent(62,126,49), muted(103,118,128), yellow(224,212,95);
@@ -278,7 +285,7 @@ public:
 class Editor final:public AudioProcessorEditor,private Timer {
  using SA=AudioProcessorValueTreeState::SliderAttachment;using BA=AudioProcessorValueTreeState::ButtonAttachment;using CA=AudioProcessorValueTreeState::ComboBoxAttachment;
  EQ& p;ChannelLook lf;Graph graph;ToggleButton master{""},preOn{"PRE"},hcOn{"HC"},lcOn{"LC"},phase{"Phase 0°"};std::array<Slider,3> preSlider;std::array<std::unique_ptr<SA>,3> preA;std::array<ComboBox,2> slopeBox;std::array<std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment>,2> slopeA;std::array<std::unique_ptr<BA>,5> buttons;
- struct Controls{ToggleButton on;ComboBox type;std::array<Slider,3> slider;std::array<std::unique_ptr<SA>,3> a;std::unique_ptr<BA> b;std::unique_ptr<CA> c;};std::array<Controls,4> controls;TextButton eqTab{"Equalizer"},stripTab{"Channel Strip"};StripPanel stripPanel;bool stripShown=false;
+ struct Controls{ToggleButton on;ComboBox type;std::array<Slider,3> slider;std::array<std::unique_ptr<SA>,3> a;std::unique_ptr<BA> b;std::unique_ptr<CA> c;};std::array<Controls,4> controls;TextButton eqTab{"Equalizer"},stripTab{"Channel Strip"};StripPanel stripPanel;bool stripShown=false;ComboBox widthBox;std::unique_ptr<CA> widthAttachment;
  void slider(Slider& s,const String& name,const String& suffix,double reset){s.setName(name);s.setSliderStyle(Slider::LinearHorizontal);s.setTextBoxStyle(Slider::NoTextBox,false,0,0);s.setSliderSnapsToMousePosition(false);s.setVelocityBasedMode(false);s.setMouseDragSensitivity(220);s.setTextValueSuffix(suffix);s.setNumDecimalPlacesToDisplay(name=="Frequency"?0:name=="Q"?2:1);s.setDoubleClickReturnValue(true,reset);s.setTooltip(name+" — drag or scroll; double-click to reset");addAndMakeVisible(s);}
 public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x),stripPanel(x,[this]{showStrip(false);}){
  lf.setColour(ComboBox::textColourId,ink);lf.setColour(PopupMenu::backgroundColourId,panel);lf.setColour(PopupMenu::textColourId,ink);lf.setColour(PopupMenu::highlightedBackgroundColourId,Colour(59,83,56));setLookAndFeel(&lf);addAndMakeVisible(graph);
@@ -288,6 +295,12 @@ public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x),stripPanel(x
  const char* names[]={"1  LO","2  LMF","3  HMF","4  HI"};const char* ids[]={"db","hz","q"};for(int i=0;i<4;++i){auto& c=controls[i];c.on.setButtonText(names[i]);addAndMakeVisible(c.on);c.b=std::make_unique<BA>(p.params,EQ::id(i,"on"),c.on);
  if(i==0||i==3){c.type.addItemList(i==0?StringArray{"Bell","Shelf","Cut"}:StringArray{"Bell","Shelf","Cut"},1);c.c=std::make_unique<CA>(p.params,EQ::id(i,"type"),c.type);}else{c.type.addItem("Bell",1);c.type.setSelectedId(1);c.type.setEnabled(false);}addAndMakeVisible(c.type);for(int j=0;j<3;++j){auto& s=c.slider[j];slider(s,j==0?"Gain":j==1?"Frequency":"Q",j==0?" dB":j==1?" Hz":"",j==0?0:j==1?std::array<double,4>{100,500,2000,10000}[i]:.707);c.a[j]=std::make_unique<SA>(p.params,EQ::id(i,ids[j]),s);}}
  addAndMakeVisible(eqTab);addAndMakeVisible(stripTab);addChildComponent(stripPanel);
+ widthBox.addItemList(EQ::widthChoices(),1);widthBox.setTooltip("Number of leading main channels to process. Remaining pins are delay-only. Change while stopped.");addAndMakeVisible(widthBox);
+#ifdef DDSTRIP_STEREO_ONLY
+ widthBox.setSelectedId(2,dontSendNotification);widthBox.setEnabled(false);
+#else
+ widthAttachment=std::make_unique<CA>(p.params,"processingChannels",widthBox);
+#endif
  eqTab.onClick=[this]{showStrip(false);};stripTab.onClick=[this]{showStrip(true);};
  setSize(690,415);showStrip(false);startTimerHz(15);}
  void showStrip(bool show){stripShown=show;eqTab.setToggleState(!show,dontSendNotification);stripTab.setToggleState(show,dontSendNotification);stripPanel.setVisible(show);graph.setVisible(!show);
@@ -296,10 +309,10 @@ public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x),stripPanel(x
  ~Editor()override{stopTimer();setLookAndFeel(nullptr);}
  void timerCallback()override{phase.setButtonText(phase.getToggleState()?"Phase 180°":"Phase 0°");bool pre=preOn.getToggleState();hcOn.setEnabled(pre);lcOn.setEnabled(pre);phase.setEnabled(pre);for(int j=0;j<3;++j)preSlider[j].setEnabled(pre);for(auto& cb:slopeBox)cb.setEnabled(pre);for(int i=0;i<4;++i){auto type=p.band(i).type;controls[i].slider[0].setEnabled(type!=ceq::Type::HighPass&&type!=ceq::Type::LowPass);}}
  void resized()override{
- eqTab.setBounds(7,4,100,24);stripTab.setBounds(110,4,116,24);stripPanel.setBounds(5,32,getWidth()-10,getHeight()-37);
+ eqTab.setBounds(7,4,100,24);stripTab.setBounds(110,4,116,24);widthBox.setBounds(getWidth()-132,5,125,22);stripPanel.setBounds(5,32,getWidth()-10,getHeight()-37);
  graph.setBounds(7,36,getWidth()-14,258);master.setBounds(getWidth()-26,35,21,19);int x=10;preOn.setBounds(x,300,116,22);hcOn.setBounds(x+3,324,35,22);lcOn.setBounds(x+3,348,35,22);preSlider[0].setBounds(x+39,324,45,22);preSlider[1].setBounds(x+39,348,45,22);slopeBox[0].setBounds(x+85,324,40,22);slopeBox[1].setBounds(x+85,348,40,22);preSlider[2].setBounds(x+39,372,84,20);phase.setBounds(x+3,393,120,17);
  for(int i=0;i<4;++i){x=145+i*134;auto& c=controls[i];c.on.setBounds(x,300,73,22);c.type.setBounds(x+74,302,53,18);for(int j=0;j<3;++j)c.slider[j].setBounds(x+4,324+j*26,120,24);}}
- void paint(Graphics& g)override{g.fillAll(panel);g.setColour(Colour(83,93,100));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.f),4,1.2f);if(stripShown){g.setColour(muted);g.setFont(10.5f);g.drawText("Drag module headers to reorder  |  PRE remains first",235,4,getWidth()-242,24,Justification::centredRight);return;}for(int i=0;i<5;++i){int x=i==0?7:142+(i-1)*134;g.setColour(Colour(45,54,60));g.fillRoundedRectangle(float(x),297,131,114,2);g.setColour(Colour(75,87,94));g.drawRoundedRectangle(float(x),297,131,114,2,.8f);}g.setColour(ink);g.setFont(11.f);g.drawText("Gain",13,372,33,20,Justification::centredLeft);}
+ void paint(Graphics& g)override{g.fillAll(panel);g.setColour(Colour(83,93,100));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.f),4,1.2f);g.setColour(muted);g.setFont(11.f);g.drawText("PROCESSING CH",getWidth()-230,5,94,22,Justification::centredRight);if(stripShown){g.setFont(10.5f);g.drawText("Drag headers to reorder",232,4,220,24,Justification::centredLeft);return;}for(int i=0;i<5;++i){int x=i==0?7:142+(i-1)*134;g.setColour(Colour(45,54,60));g.fillRoundedRectangle(float(x),297,131,114,2);g.setColour(Colour(75,87,94));g.drawRoundedRectangle(float(x),297,131,114,2,.8f);}g.setColour(ink);g.setFont(11.f);g.drawText("Gain",13,372,33,20,Justification::centredLeft);}
 
 };
 AudioProcessorEditor* EQ::createEditor(){return new Editor(*this);}

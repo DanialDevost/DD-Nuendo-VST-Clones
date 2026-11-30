@@ -12,6 +12,12 @@ constexpr int maxChannels=ceq::channels;
 constexpr int maxChannels=2;
 #endif
 using Frame=std::array<double,maxChannels>;
+// Choice indices 0..15 correspond to 1..16 channels; index 16 follows
+// the negotiated main bus. Never infer width from silence.
+constexpr int allChannelsChoice=16;
+inline int activeChannels(int choice,int available){
+ return std::min(std::clamp(available,0,maxChannels),choice==allChannelsChoice?maxChannels:std::clamp(choice+1,1,maxChannels));
+}
 
 // A block-level plan avoids re-smoothing constant coefficients and skips
 // the five multiplies of a unity biquad while preserving its input/output
@@ -66,19 +72,23 @@ class Limiter{
  std::vector<Frame> ring;
  std::vector<Entry> queue;
  std::uint64_t frame=0,head=0,tail=0;
- int delay=0,warm=0;
+ int delay=0,warm=0,lastActive=-1;
  double gain=1,release=1,input=1,ceiling=1;
  bool on=false,wasOn=false;
 public:
- int prepare(double sr){delay=std::max(TruePeakModel::taps,int(std::ceil(sr*.005)));ring.assign(std::size_t(delay+1),Frame{});queue.assign(std::size_t(delay+2),Entry{});frame=head=tail=0;warm=0;gain=1;on=wasOn=false;return delay;}
+ int prepare(double sr){delay=std::max(TruePeakModel::taps,int(std::ceil(sr*.005)));ring.assign(std::size_t(delay+1),Frame{});queue.assign(std::size_t(delay+2),Entry{});frame=head=tail=0;warm=0;lastActive=-1;gain=1;on=wasOn=false;return delay;}
  int latency()const{return delay;}
  void configure(bool active,double inDb,double ceilDb,double rel,double sr){on=active;input=lin(inDb);ceiling=lin(ceilDb-.1);release=pole(rel,sr);}
- double process(Frame& x,int n){
+ double process(Frame& x,int n,int total=-1){
   if(ring.empty())return 0;
+  n=std::clamp(n,0,maxChannels);total=total<0?n:std::clamp(total,n,maxChannels);
+  // The ring carries the entire host main bus. Only the active subset
+  // participates in detection and gain reduction; remaining pins are delay-only.
+  const bool widthChanged=lastActive>=0&&lastActive!=n;lastActive=n;
   const auto cap=ring.size();ring[frame%cap]=x;
   Frame out{};if(frame>=std::uint64_t(delay))out=ring[(frame-delay)%cap];
   if(!on){head=tail=0;wasOn=false;gain=1;x=out;++frame;return 0;}
-  if(!wasOn){head=tail=0;gain=input;warm=frame>0?delay:0;wasOn=true;}
+  if(!wasOn||widthChanged){head=tail=0;gain=input;warm=frame>0?delay:0;wasOn=true;}
   double bound=peak(x,n);
   // Each phase covers the previous sixteen input samples. Use signed sums
   // rather than total absolute energy to reduce unnecessary attenuation.
@@ -97,6 +107,7 @@ public:
   // sample contributing to a future interpolated peak to be attenuated.
   if(warm>0){--warm;gain=0;}else if(gain==0.||target<gain)gain=target;else gain+=(target-gain)*release;
   for(int ch=0;ch<n;++ch)x[ch]=out[ch]*gain;
+  for(int ch=n;ch<total;++ch)x[ch]=out[ch];
   ++frame;return warm?0.:std::max(0.,db(input/std::max(1e-12,gain)));
  }
 };
@@ -130,7 +141,8 @@ public:
   limiter.configure(p.limit,p.limitInput,p.limitCeiling,p.limitRelease,sr);
  }
  double reduction(int m)const{return meters[m];}
- void process(int m,Frame& x,int n,double externalPeak=0.){
+ void clearChannels(int from,int to){for(int ch=std::max(0,from);ch<std::min(to,maxChannels);++ch){deState[ch]={};dcX[ch]=dcY[ch]=0.;}}
+ void process(int m,Frame& x,int n,double externalPeak=0.,int total=-1){
   switch(m){
    case Gate:{
     if(!p.gate){gateGain=1;gateOpen=true;hold=0;break;}
@@ -153,7 +165,7 @@ public:
     if(!p.sat)break;
     constexpr double bias=.18;const double origin=std::tanh(bias),normal=1./(1.-origin*origin);
     for(int ch=0;ch<n;++ch){double shaped=(std::tanh(x[ch]*satDrive+bias)-origin)*normal;double wet=shaped-dcX[ch]+dcPole*dcY[ch];dcX[ch]=shaped;dcY[ch]=wet;x[ch]=((1.-satMix)*x[ch]+satMix*wet)*satOut;}break;}
-   case Limit:meter(Limit,limiter.process(x,n));break;
+   case Limit:meter(Limit,limiter.process(x,n,total));break;
    default:break;
   }
  }

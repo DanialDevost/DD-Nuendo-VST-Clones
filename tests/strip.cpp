@@ -2,6 +2,25 @@
 #include <iostream>
 #include <cstdlib>
 void check(bool b,const char* what){if(!b){std::cerr<<"FAIL: "<<what<<"\n";std::exit(1);}}
+static void testProcessingWidth(){
+ using namespace ddstrip;
+ check(activeChannels(0,maxChannels)==1,"mono processing");
+ check(activeChannels(1,maxChannels)==2,"stereo processing");
+ check(activeChannels(allChannelsChoice,maxChannels)==maxChannels,"all main pins");
+ check(activeChannels(15,1)==1,"clamp to negotiated pins");
+ if(maxChannels>2){
+  const int total=maxChannels,n=2;Engine e;const int delay=e.prepare(48000);Settings p;p.comp=true;p.compThreshold=-18;p.compRatio=4;p.compKnee=0;p.compAttack=.1;
+  e.begin(p);
+  // Loud audio beyond the selected width must neither trigger compression
+  // nor be processed, but must arrive sample-aligned at output.
+  for(int i=0;i<delay+200;++i){Frame f{};f[0]=.01;f[1]=-.01;f[2]=.9;f[total-1]=i==0?.8:0.;e.process(Comp,f,n);e.process(Limit,f,n,0.,total);
+   check(std::abs(f[0]-(i>=delay?.01:0.))<1e-10,"inactive key excluded");
+   check(std::abs(f[2]-(i>=delay?.9:0.))<1e-10,"inactive pin delay only");
+   check(std::abs(f[total-1]-(i==delay?.8:0.))<1e-10,"inactive impulse latency");}
+  e.prepare(48000);p.comp=false;p.limit=true;p.limitCeiling=-6;e.begin(p);
+  for(int i=0;i<delay+100;++i){Frame f{};f[0]=1.2;f[2]=.9;e.process(Limit,f,n,0.,total);if(i>=delay){check(std::abs(f[2]-.9)<1e-10,"limiter excludes inactive");check(std::abs(f[0])<=lin(-6),"active limiter ceiling");}}
+ }
+}
 static void testFilterPlan(){
  using namespace ddstrip;
  std::array<ceq::Coeff,12> target{},normal{},fast{};std::array<ceq::State,12> a{},b{};StereoFilterPlan plan;
@@ -19,7 +38,7 @@ static void testFilterPlan(){
  }
  check(plan.count==0&&plan.unity[4],"filter returns to idle fast path");
 }
-int main(){using namespace ddstrip;testFilterPlan();
+int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();
  for(int a=0;a<Count;++a)for(int b=0;b<Count;++b){auto o=move(defaultOrder,a,b);check(o[b]==defaultOrder[a],"move");check(unpack(pack(o))==o,"order round-trip");}
  check(unpack(0)==defaultOrder,"invalid order fallback");
  check(!limiterBeforeComp(defaultOrder),"default key undelayed");check(limiterBeforeComp(move(defaultOrder,5,0)),"limiter before compressor key alignment");
