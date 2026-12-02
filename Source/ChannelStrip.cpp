@@ -133,7 +133,9 @@ public:
  }
  bool zeroMode()const{return zeroRequested.load();}
  bool zeroApplied()const{return zeroActive.load();}
- void requestZero(bool b){zeroRequested.store(b);updateHostDisplay();}
+ void requestZero(bool b){zeroRequested.store(b);publishLatency();updateHostDisplay();}
+ void publishLatency(){const int wanted=zeroRequested.load()?0:std::max(ddstrip::TruePeakModel::taps,int(std::ceil(sampleRate()*.005)));if(getLatencySamples()!=wanted)setLatencySamples(wanted);}
+ void applyLatencyMode(){const bool wanted=zeroRequested.load();if(wanted==zeroActive.load())return;strip.setZero(wanted);keyDelay.clear();keyRunning=false;zeroActive.store(wanted);}
  int mainPinCount()const{return negotiatedMain.load();}
  int keyPinCount()const{return negotiatedKey.load();}
  int rackPage()const{return strip_embed::validPage(embeddedPage.load());}
@@ -158,7 +160,7 @@ public:
  void gesture(int i,bool start){if(i<0)return;for(auto s:{"hz","db"}){auto* p=param(i,s);if(start)p->beginChangeGesture();else p->endChangeGesture();}}
  void toggle(int i){auto* p=param(i,"on");p->beginChangeGesture();p->setValueNotifyingHost(p->getValue()>.5f?0.f:1.f);p->endChangeGesture();}
  void move(int i,float x,float y){set(i,"hz",float(ceq::xToHz(x)));auto t=band(i).type;if(t!=ceq::Type::HighPass&&t!=ceq::Type::LowPass)set(i,"db",jlimit(-24.f,24.f,(.5f-y)*48.f));}
- void prepareToPlay(double s,int blockSize)override{workSize=std::max(1,blockSize);work.assign(workSize,0.);floatGains.assign(workSize,0.f);negotiatedMain.store(getMainBusNumInputChannels());negotiatedKey.store(getChannelCountOfBus(true,1));sr.store(s);cachedFilterKey=filterKey();cachedTarget=designFilters(cachedFilterKey);current=cachedTarget;state={};lastWidth=-1;cachedGainKey=preGainKey();cachedGain=preLevel=preTarget(cachedGainKey);smoothing=1.-std::exp(-1./(.005*sampleRate()));keyRunning=false;zeroActive.store(zeroRequested.load());const int latency=strip.prepare(s,zeroActive.load());keyDelay.prepare(latency);setLatencySamples(latency);for(auto& m:meters)m.store(0); }
+ void prepareToPlay(double s,int blockSize)override{workSize=std::max(1,blockSize);work.assign(workSize,0.);floatGains.assign(workSize,0.f);negotiatedMain.store(getMainBusNumInputChannels());negotiatedKey.store(getChannelCountOfBus(true,1));sr.store(s);cachedFilterKey=filterKey();cachedTarget=designFilters(cachedFilterKey);current=cachedTarget;state={};lastWidth=-1;cachedGainKey=preGainKey();cachedGain=preLevel=preTarget(cachedGainKey);smoothing=1.-std::exp(-1./(.005*sampleRate()));keyRunning=false;zeroActive.store(zeroRequested.load());const int latency=strip.prepare(s,zeroActive.load());keyDelay.prepare(std::max(ddstrip::TruePeakModel::taps,int(std::ceil(s*.005))));setLatencySamples(latency);for(auto& m:meters)m.store(0); }
  void releaseResources()override{}
  bool isBusesLayoutSupported(const BusesLayout& l)const override{
   if(l.inputBuses.size()!=2||l.outputBuses.size()!=1)return false;
@@ -176,10 +178,10 @@ public:
  }
  bool supportsDoublePrecisionProcessing()const override{return true;}
  template<class T> void run(AudioBuffer<T>& b){
-  ScopedNoDenormals no;const auto fk=filterKey();if(fk!=cachedFilterKey){cachedFilterKey=fk;cachedTarget=designFilters(fk);}const auto& target=cachedTarget;const auto gk=preGainKey();if(gk!=cachedGainKey){cachedGainKey=gk;cachedGain=preTarget(gk);}const double gain=cachedGain,a=smoothing;auto program=getBusBuffer(b,false,0);auto key=getBusBuffer(b,true,1);
+  ScopedNoDenormals no;applyLatencyMode();const auto fk=filterKey();if(fk!=cachedFilterKey){cachedFilterKey=fk;cachedTarget=designFilters(fk);}const auto& target=cachedTarget;const auto gk=preGainKey();if(gk!=cachedGainKey){cachedGainKey=gk;cachedGain=preTarget(gk);}const double gain=cachedGain,a=smoothing;auto program=getBusBuffer(b,false,0);auto key=getBusBuffer(b,true,1);
   auto ptr=program.getArrayOfWritePointers();auto keyPtr=key.getArrayOfReadPointers();const int total=std::min(ddstrip::maxChannels,program.getNumChannels()),kn=ddstrip::detectorChannels(key.getNumChannels());
   const int n=total; // Always process the entire negotiated main bus.
-  if(lastWidth!=n){const int lo=lastWidth<0?0:std::min(lastWidth,n),hi=lastWidth<0?ddstrip::maxChannels:std::max(lastWidth,n);for(auto& stage:state)for(int ch=lo;ch<hi;++ch)stage[ch]={};strip.clearChannels(lo,hi);lastWidth=n;}const auto path=order();auto settings=stripSettings(true);if(zeroActive.load())settings.limit=false;strip.begin(settings);const bool useKey=settings.comp&&settings.compExternal&&kn>0;const bool delayedKey=useKey&&ddstrip::limiterBeforeComp(path);
+  if(lastWidth!=n){const int lo=lastWidth<0?0:std::min(lastWidth,n),hi=lastWidth<0?ddstrip::maxChannels:std::max(lastWidth,n);for(auto& stage:state)for(int ch=lo;ch<hi;++ch)stage[ch]={};strip.clearChannels(lo,hi);lastWidth=n;}const auto path=order();auto settings=stripSettings(true);if(zeroActive.load())settings.limit=false;strip.begin(settings);const bool useKey=settings.comp&&settings.compExternal&&kn>0;const bool delayedKey=useKey&&!zeroActive.load()&&ddstrip::limiterBeforeComp(path);
   if(useKey&&!keyRunning)keyDelay.clear();keyRunning=useKey;
   ddstrip::StereoFilterPlan plan;plan.begin(current,target);
   auto tick=[&](int i,int ch,double v){return plan.tick(i,state[i][ch],v,current[i]);};
@@ -237,14 +239,14 @@ public:
   for(int m=0;m<ddstrip::Count;++m)meters[m].store(float(strip.reduction(m)));
  }
  void processBlock(AudioBuffer<float>& b,MidiBuffer&)override{run(b);}void processBlock(AudioBuffer<double>& b,MidiBuffer&)override{run(b);}
- template<class T> void bypass(AudioBuffer<T>& b){ScopedNoDenormals no;strip.begin(ddstrip::Settings{});keyRunning=false;auto program=getBusBuffer(b,false,0);auto ptr=program.getArrayOfWritePointers();int n=std::min(ddstrip::maxChannels,program.getNumChannels());strip.delayBlock(ptr,n,b.getNumSamples());for(auto& m:meters)m.store(0);}
+ template<class T> void bypass(AudioBuffer<T>& b){ScopedNoDenormals no;applyLatencyMode();strip.begin(ddstrip::Settings{});keyRunning=false;auto program=getBusBuffer(b,false,0);auto ptr=program.getArrayOfWritePointers();int n=std::min(ddstrip::maxChannels,program.getNumChannels());strip.delayBlock(ptr,n,b.getNumSamples());for(auto& m:meters)m.store(0);}
  void processBlockBypassed(AudioBuffer<float>& b,MidiBuffer&)override{bypass(b);}void processBlockBypassed(AudioBuffer<double>& b,MidiBuffer&)override{bypass(b);}
  const String getName()const override{return JucePlugin_Name;}bool acceptsMidi()const override{return false;}bool producesMidi()const override{return false;}bool isMidiEffect()const override{return false;}double getTailLengthSeconds()const override{return 2.0;}
  int getNumPrograms()override{return 1;}int getCurrentProgram()override{return 0;}void setCurrentProgram(int)override{}const String getProgramName(int)override{return "Default";}void changeProgramName(int,const String&)override{}
  bool hasEditor()const override{return true;}AudioProcessorEditor* createEditor()override;
  VST3ClientExtensions* getVST3ClientExtensions()override{return &embed;}
  void getStateInformation(MemoryBlock& b)override{auto stateCopy=params.copyState();stateCopy.setProperty("zeroLatency",zeroRequested.load(),nullptr);stateCopy.setProperty("stripOrder",orderCode.load(),nullptr);stateCopy.setProperty("embeddedPage",rackPage(),nullptr);if(auto x=stateCopy.createXml())copyXmlToBinary(*x,b);}
- void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n);x&&x->hasTagName(params.state.getType())){auto v=ValueTree::fromXml(*x);zeroRequested.store(bool(v.getProperty("zeroLatency",false)));orderCode.store(ddstrip::pack(ddstrip::unpack(int(v.getProperty("stripOrder",ddstrip::pack(ddstrip::defaultOrder))))));embeddedPage.store(strip_embed::validPage(int(v.getProperty("embeddedPage",ddstrip::Comp))));// Keep the obsolete width parameter ID for compatibility; it no longer controls DSP.
+ void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n);x&&x->hasTagName(params.state.getType())){auto v=ValueTree::fromXml(*x);zeroRequested.store(bool(v.getProperty("zeroLatency",false)));publishLatency();orderCode.store(ddstrip::pack(ddstrip::unpack(int(v.getProperty("stripOrder",ddstrip::pack(ddstrip::defaultOrder))))));embeddedPage.store(strip_embed::validPage(int(v.getProperty("embeddedPage",ddstrip::Comp))));// Keep the obsolete width parameter ID for compatibility; it no longer controls DSP.
  auto width=v.getChildWithProperty("id","processingChannels");if(!width.isValid()){width=ValueTree("PARAM");width.setProperty("id","processingChannels",nullptr);v.appendChild(width,nullptr);}width.setProperty("value",ddstrip::allChannelsChoice,nullptr);
  params.replaceState(v);}}
 private:
@@ -353,7 +355,7 @@ public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x),stripPanel(x
  for(int i=0;i<2;++i){auto& cb=slopeBox[i];cb.addItemList(StringArray{"6","12","24","36","48"},1);cb.setTooltip("Filter slope (dB/octave)");addAndMakeVisible(cb);slopeA[i]=std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(p.params,i==0?"preHCSlope":"preLCSlope",cb);}
  const char* names[]={"1  LO","2  LMF","3  HMF","4  HI"};const char* ids[]={"db","hz","q"};for(int i=0;i<4;++i){auto& c=controls[i];c.on.setButtonText(names[i]);addAndMakeVisible(c.on);c.b=std::make_unique<BA>(p.params,EQ::id(i,"on"),c.on);
  if(i==0||i==3){c.type.addItemList(i==0?StringArray{"Bell","Shelf","Cut"}:StringArray{"Bell","Shelf","Cut"},1);c.c=std::make_unique<CA>(p.params,EQ::id(i,"type"),c.type);}else{c.type.addItem("Bell",1);c.type.setSelectedId(1);c.type.setEnabled(false);}addAndMakeVisible(c.type);for(int j=0;j<3;++j){auto& s=c.slider[j];slider(s,j==0?"Gain":j==1?"Frequency":"Q",j==0?" dB":j==1?" Hz":"",j==0?0:j==1?std::array<double,4>{100,500,2000,10000}[i]:.707);c.a[j]=std::make_unique<SA>(p.params,EQ::id(i,ids[j]),s);}}
- addAndMakeVisible(eqTab);addAndMakeVisible(stripTab);addChildComponent(stripPanel);addAndMakeVisible(zeroLatency);zeroLatency.setToggleState(p.zeroMode(),dontSendNotification);zeroLatency.setTooltip("Applies at next audio engine preparation (reopen project or restart audio device). Disables lookahead limiter.");zeroLatency.onClick=[this]{p.requestZero(zeroLatency.getToggleState());};
+ addAndMakeVisible(eqTab);addAndMakeVisible(stripTab);addChildComponent(stripPanel);addAndMakeVisible(zeroLatency);zeroLatency.setToggleState(p.zeroMode(),dontSendNotification);zeroLatency.setTooltip("Change with playback stopped. Updates host PDC immediately and DSP at next audio block. Disables lookahead limiter.");zeroLatency.onClick=[this]{p.requestZero(zeroLatency.getToggleState());};
  eqTab.onClick=[this]{showStrip(false);};stripTab.onClick=[this]{showStrip(true);};
  setSize(690,415);showStrip(false);startTimerHz(15);}
  void showStrip(bool show){stripShown=show;eqTab.setToggleState(!show,dontSendNotification);stripTab.setToggleState(show,dontSendNotification);stripPanel.setVisible(show);graph.setVisible(!show);

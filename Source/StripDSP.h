@@ -174,7 +174,8 @@ class Limiter{
  double gain=1,release=1,input=1,ceiling=1;
  bool on=false,wasOn=false;
 public:
- int prepare(double sr,bool zero=false){delay=zero?0:std::max(TruePeakModel::taps,int(std::ceil(sr*.005)));ring.assign(std::size_t(delay+1),Frame{});queue.assign(std::size_t(delay+2),Entry{});frame=head=tail=0;warm=0;lastActive=-1;gain=1;on=wasOn=false;return delay;}
+ int prepare(double sr,bool zero=false){const int full=std::max(TruePeakModel::taps,int(std::ceil(sr*.005)));ring.assign(std::size_t(full+1),Frame{});queue.assign(std::size_t(full+2),Entry{});delay=zero?0:full;frame=head=tail=0;warm=0;lastActive=-1;gain=1;on=wasOn=false;return delay;}
+ void setZero(bool zero){if(ring.empty())return;const int next=zero?0:int(ring.size())-1;if(delay==next)return;delay=next;std::fill(ring.begin(),ring.end(),Frame{});frame=head=tail=0;warm=0;lastActive=-1;gain=1;wasOn=false;}
  int latency()const{return delay;}
  void configure(bool active,double inDb,double ceilDb,double rel,double sr){on=active;if(active){input=lin(inDb);ceiling=lin(ceilDb-.1);release=pole(rel,sr);}}
  // Same ring and latency as the active limiter, no peak detection or gain.
@@ -266,6 +267,7 @@ public:
   if(!configured||s.limit!=p.limit||(s.limit&&(s.limitInput!=p.limitInput||s.limitCeiling!=p.limitCeiling||s.limitRelease!=p.limitRelease)))limiter.configure(s.limit,s.limitInput,s.limitCeiling,s.limitRelease,sr);
   p=s;configured=true;minGain.fill(1.);
  }
+ void setZero(bool zero){limiter.setZero(zero);}
  void delayOnly(Frame& x,int total){limiter.delayOnly(x,total);}
  template<class T> void delayBlock(T* const* x,int n,int count){limiter.delayBlock(x,n,count);}
  double reduction(int m)const{return minGain[m]>=1.?0.:std::clamp(-db(minGain[m]),0.,60.);}

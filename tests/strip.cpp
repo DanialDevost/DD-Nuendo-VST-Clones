@@ -2,6 +2,14 @@
 #include <iostream>
 #include <cstdlib>
 void check(bool b,const char* what){if(!b){std::cerr<<"FAIL: "<<what<<"\n";std::exit(1);}}
+static void testLatencySwitch(){
+ using namespace ddstrip;
+ Engine e;check(e.prepare(48000)==240,"standard latency");Settings p;e.begin(p);
+ Frame f{};f[0]=.6;e.delayOnly(f,2);check(f[0]==0.,"standard initial delay");
+ e.setZero(true);f[0]=.8;e.delayOnly(f,2);check(f[0]==.8,"live zero latency");
+ e.setZero(false);for(int i=0;i<=240;++i){f={};f[0]=i==0?.3:0.;e.delayOnly(f,2);check(f[0]==(i==240?.3:0.),"restored delay and cleared history");}
+ e.prepare(48000,true);e.setZero(false);for(int i=0;i<=240;++i){f={};f[1]=i==0?.5:0.;e.delayOnly(f,2);check(f[1]==(i==240?.5:0.),"zero prepared can restore full delay");}
+}
 static void testPhase2(){
  using namespace ddstrip;
  for(double th:{-60.,-30.,-12.,0.})for(double ratio:{1.,2.,4.,20.})for(double knee:{0.,3.,12.}){
@@ -119,7 +127,7 @@ static void testFilterPlan(){
  }
  check(plan.count==0&&plan.unity[4],"filter returns to idle fast path");
 }
-int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();testCompMath();testBlockDSP();testPhase2();
+int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();testCompMath();testBlockDSP();testPhase2();testLatencySwitch();
  for(int a=0;a<Count;++a)for(int b=0;b<Count;++b){auto o=move(defaultOrder,a,b);check(o[b]==defaultOrder[a],"move");check(unpack(pack(o))==o,"order round-trip");}
  check(unpack(0)==defaultOrder,"invalid order fallback");
  check(!limiterBeforeComp(defaultOrder),"default key undelayed");check(limiterBeforeComp(move(defaultOrder,5,0)),"limiter before compressor key alignment");
