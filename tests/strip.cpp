@@ -2,6 +2,31 @@
 #include <iostream>
 #include <cstdlib>
 void check(bool b,const char* what){if(!b){std::cerr<<"FAIL: "<<what<<"\n";std::exit(1);}}
+static void testBlockDSP(){
+ using namespace ddstrip;
+ constexpr int N=127;std::array<std::array<double,N>,maxChannels> data{};std::array<double*,maxChannels> ptr{};for(int ch=0;ch<maxChannels;++ch)ptr[ch]=data[ch].data();
+ Engine a,b;a.prepare(48000);b.prepare(48000);std::array<ceq::State,maxChannels> ref{},opt{};double gains[N]{};
+ for(int block=0;block<100;++block){const int count=block%9==0?1:1+(block*37)%N;const int n=maxChannels;Settings p;p.comp=block%7!=0;p.compThreshold=-18-block%20;p.compKnee=block%9;p.compRatio=2+block%6;p.compMakeup=block%3;
+  a.begin(p);b.begin(p);const auto c=block%6==0?ceq::Coeff{}:ceq::design({true,100.+block*37,5,.707,ceq::Type::Bell},48000);const bool unity=StereoFilterPlan::equal(c,ceq::Coeff{});
+  std::array<Frame,N> expected{};
+  for(int j=0;j<count;++j)for(int ch=0;ch<n;++ch){const double x=.8*std::sin((block*N+j)*.013*(ch+1));data[ch][j]=x;expected[j][ch]=x;}
+  // Alternate sample and block paths, and reorder compressor/delay around EQ.
+  const bool blockPath=block%5!=0;
+  auto scalarEQ=[&](Frame& x){for(int ch=0;ch<n;++ch)x[ch]=ref[ch].tick(x[ch],c);};
+  for(int j=0;j<count;++j){auto& x=expected[j];if(block%2)a.delayOnly(x,n);scalarEQ(x);if(p.comp)a.process(Comp,x,n);if(!(block%2))a.delayOnly(x,n);}
+  if(blockPath){
+   if(block%2)b.delayBlock(ptr.data(),n,count);
+   for(int ch=0;ch<n;ch+=2){if(ch+1<n)filterStereoBlock(ptr[ch],ptr[ch+1],count,opt[ch],opt[ch+1],c,unity);else filterBlock(ptr[ch],count,opt[ch],c,unity);}
+   if(p.comp)b.compressBlock(ptr.data(),n,count,nullptr,gains);if(!(block%2))b.delayBlock(ptr.data(),n,count);
+  }else for(int j=0;j<count;++j){Frame x{};for(int ch=0;ch<n;++ch)x[ch]=data[ch][j];if(block%2)b.delayOnly(x,n);for(int ch=0;ch<n;++ch)x[ch]=opt[ch].tick(x[ch],c);if(p.comp)b.process(Comp,x,n);if(!(block%2))b.delayOnly(x,n);for(int ch=0;ch<n;++ch)data[ch][j]=x[ch];}
+  for(int j=0;j<count;++j)for(int ch=0;ch<n;++ch)check(std::abs(data[ch][j]-expected[j][ch])<1e-10,"planar SIMD and sample DSP parity");
+  check(std::abs(a.reduction(Comp)-b.reduction(Comp))<1e-9,"block compressor meter");
+ }
+ // Compare float-buffer delay, including wraparound and path switches.
+ Limiter l,m;l.prepare(48000);m.prepare(48000);std::array<float,301> left{},right{};float* fp[]={left.data(),right.data()};
+ for(int k=0;k<5;++k){for(int j=0;j<301;++j){left[j]=float(std::sin((k*301+j)*.03));right[j]=-left[j];}auto in=left;
+  l.delayBlock(fp,2,301);for(int j=0;j<301;++j){Frame f{};f[0]=in[j];f[1]=-in[j];m.delayOnly(f,2);check(left[j]==float(f[0])&&right[j]==float(f[1]),"float block delay wrap");}}
+}
 static void testCompMath(){
  using namespace ddstrip;
  for(double threshold:{-80.,-48.,-18.,0.,12.})for(double ratio:{1.,1.1,2.,4.,20.,100.})for(double knee:{0.,.1,3.,6.,24.}){
@@ -84,7 +109,7 @@ static void testFilterPlan(){
  }
  check(plan.count==0&&plan.unity[4],"filter returns to idle fast path");
 }
-int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();testCompMath();
+int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();testCompMath();testBlockDSP();
  for(int a=0;a<Count;++a)for(int b=0;b<Count;++b){auto o=move(defaultOrder,a,b);check(o[b]==defaultOrder[a],"move");check(unpack(pack(o))==o,"order round-trip");}
  check(unpack(0)==defaultOrder,"invalid order fallback");
  check(!limiterBeforeComp(defaultOrder),"default key undelayed");check(limiterBeforeComp(move(defaultOrder,5,0)),"limiter before compressor key alignment");

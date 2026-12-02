@@ -155,7 +155,7 @@ public:
  void gesture(int i,bool start){if(i<0)return;for(auto s:{"hz","db"}){auto* p=param(i,s);if(start)p->beginChangeGesture();else p->endChangeGesture();}}
  void toggle(int i){auto* p=param(i,"on");p->beginChangeGesture();p->setValueNotifyingHost(p->getValue()>.5f?0.f:1.f);p->endChangeGesture();}
  void move(int i,float x,float y){set(i,"hz",float(ceq::xToHz(x)));auto t=band(i).type;if(t!=ceq::Type::HighPass&&t!=ceq::Type::LowPass)set(i,"db",jlimit(-24.f,24.f,(.5f-y)*48.f));}
- void prepareToPlay(double s,int)override{negotiatedMain.store(getMainBusNumInputChannels());negotiatedKey.store(getChannelCountOfBus(true,1));sr.store(s);cachedFilterKey=filterKey();cachedTarget=designFilters(cachedFilterKey);current=cachedTarget;state={};lastWidth=-1;cachedGainKey=preGainKey();cachedGain=preLevel=preTarget(cachedGainKey);smoothing=1.-std::exp(-1./(.005*sampleRate()));keyRunning=false;const int latency=strip.prepare(s);keyDelay.prepare(latency);setLatencySamples(latency);for(auto& m:meters)m.store(0); }
+ void prepareToPlay(double s,int blockSize)override{workSize=std::max(1,blockSize);work.assign(std::size_t(workSize)*(ddstrip::maxChannels+2),0.);negotiatedMain.store(getMainBusNumInputChannels());negotiatedKey.store(getChannelCountOfBus(true,1));sr.store(s);cachedFilterKey=filterKey();cachedTarget=designFilters(cachedFilterKey);current=cachedTarget;state={};lastWidth=-1;cachedGainKey=preGainKey();cachedGain=preLevel=preTarget(cachedGainKey);smoothing=1.-std::exp(-1./(.005*sampleRate()));keyRunning=false;const int latency=strip.prepare(s);keyDelay.prepare(latency);setLatencySamples(latency);for(auto& m:meters)m.store(0); }
  void releaseResources()override{}
  bool isBusesLayoutSupported(const BusesLayout& l)const override{
   if(l.inputBuses.size()!=2||l.outputBuses.size()!=1)return false;
@@ -185,6 +185,29 @@ public:
   const auto active=ddstrip::ActivePath::make(path,settings,!eqFlat);
   if(std::abs(preLevel-gain)<1e-13)preLevel=gain;const bool smoothGain=preLevel!=gain,applyGain=smoothGain||gain!=1.;
   const int samples=b.getNumSamples();
+  // Stable PRE/EQ and internal compression are the common mixing case.
+  // External key processing and moving coefficients retain the sample path.
+  if(samples>0&&n>0&&plan.count==0&&!smoothGain&&!settings.gate&&!settings.tools&&!settings.sat&&!settings.limit&&!useKey&&workSize>0){
+   // No audio scratch needed for a completely flat strip. Preserve PRE and
+   // EQ history at the correct location relative to the fixed delay.
+   if(preFlat&&eqFlat&&!applyGain&&!settings.comp){
+    auto history=[&](int first,int last){for(int ch=0;ch<n;++ch)for(int i=first;i<last;++i){auto& st=state[i][ch];if(samples>1)st.x2=st.y2=ptr[ch][samples-2];else{st.x2=st.x1;st.y2=st.y1;}st.x1=st.y1=ptr[ch][samples-1];}};
+    history(0,2);history(6,12);bool before=true;for(int m:path){if(m==ddstrip::Limit)before=false;if(m==ddstrip::Eq)break;}
+    if(before)history(2,6);strip.delayBlock(ptr,n,samples);if(!before)history(2,6);
+   }else{
+    std::array<double*,ddstrip::maxChannels> w{};for(int ch=0;ch<n;++ch)w[ch]=work.data()+std::size_t(ch)*workSize;
+    double* gains=work.data()+std::size_t(ddstrip::maxChannels)*workSize;
+    // Chunk unexpectedly large host blocks without allocating or truncating.
+    for(int offset=0;offset<samples;){const int count=std::min(workSize,samples-offset);
+     for(int ch=0;ch<n;++ch)for(int j=0;j<count;++j)w[ch][j]=double(ptr[ch][offset+j])*gain;
+     auto stage=[&](int i){int ch=0;for(;ch+1<n;ch+=2)ddstrip::filterStereoBlock(w[ch],w[ch+1],count,state[i][ch],state[i][ch+1],current[i],plan.unity[i]);for(;ch<n;++ch)ddstrip::filterBlock(w[ch],count,state[i][ch],current[i],plan.unity[i]);};
+     for(int i=0;i<2;++i)stage(i);for(int i=6;i<12;++i)stage(i);
+     for(int m:path){if(m==ddstrip::Comp&&settings.comp)strip.compressBlock(w.data(),n,count,nullptr,gains);else if(m==ddstrip::Eq)for(int i=2;i<6;++i)stage(i);else if(m==ddstrip::Limit)strip.delayBlock(w.data(),n,count);}
+     for(int ch=0;ch<n;++ch)for(int j=0;j<count;++j)ptr[ch][offset+j]=T(w[ch][j]);offset+=count;
+    }
+   }
+   for(int m=0;m<ddstrip::Count;++m)meters[m].store(float(strip.reduction(m)));return;
+  }
   for(int j=0;j<samples;++j){
    double detector=0.;
    if(useKey){double keyPeak=0.;for(int k=0;k<kn;++k)keyPeak=std::max(keyPeak,std::abs(double(keyPtr[k][j])));const double aligned=keyDelay.tick(keyPeak);detector=delayedKey?aligned:keyPeak;}
@@ -204,7 +227,7 @@ public:
   for(int m=0;m<ddstrip::Count;++m)meters[m].store(float(strip.reduction(m)));
  }
  void processBlock(AudioBuffer<float>& b,MidiBuffer&)override{run(b);}void processBlock(AudioBuffer<double>& b,MidiBuffer&)override{run(b);}
- template<class T> void bypass(AudioBuffer<T>& b){ScopedNoDenormals no;strip.begin(ddstrip::Settings{});keyRunning=false;auto program=getBusBuffer(b,false,0);auto ptr=program.getArrayOfWritePointers();int n=std::min(ddstrip::maxChannels,program.getNumChannels());for(int j=0;j<b.getNumSamples();++j){ddstrip::Frame x{};for(int c=0;c<n;++c)x[c]=ptr[c][j];strip.delayOnly(x,n);for(int c=0;c<n;++c)ptr[c][j]=T(x[c]);}for(auto& m:meters)m.store(0);}
+ template<class T> void bypass(AudioBuffer<T>& b){ScopedNoDenormals no;strip.begin(ddstrip::Settings{});keyRunning=false;auto program=getBusBuffer(b,false,0);auto ptr=program.getArrayOfWritePointers();int n=std::min(ddstrip::maxChannels,program.getNumChannels());strip.delayBlock(ptr,n,b.getNumSamples());for(auto& m:meters)m.store(0);}
  void processBlockBypassed(AudioBuffer<float>& b,MidiBuffer&)override{bypass(b);}void processBlockBypassed(AudioBuffer<double>& b,MidiBuffer&)override{bypass(b);}
  const String getName()const override{return JucePlugin_Name;}bool acceptsMidi()const override{return false;}bool producesMidi()const override{return false;}bool isMidiEffect()const override{return false;}double getTailLengthSeconds()const override{return 2.0;}
  int getNumPrograms()override{return 1;}int getCurrentProgram()override{return 0;}void setCurrentProgram(int)override{}const String getProgramName(int)override{return "Default";}void changeProgramName(int,const String&)override{}
@@ -215,7 +238,7 @@ public:
  auto width=v.getChildWithProperty("id","processingChannels");if(!width.isValid()){width=ValueTree("PARAM");width.setProperty("id","processingChannels",nullptr);v.appendChild(width,nullptr);}width.setProperty("value",ddstrip::allChannelsChoice,nullptr);
  params.replaceState(v);}}
 private:
- std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};std::atomic<int> negotiatedMain{2},negotiatedKey{2};std::array<float,3> cachedGainKey{};double cachedGain=1.,smoothing=0.,preLevel=1.;int lastWidth=-1;bool keyRunning=false;FilterKey cachedFilterKey{};std::array<ceq::Coeff,12> cachedTarget{},current{};std::array<std::array<ceq::State,ddstrip::maxChannels>,12> state{};ddstrip::Engine strip;ddstrip::KeyDelay keyDelay;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
+ std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};std::atomic<int> negotiatedMain{2},negotiatedKey{2};std::array<float,3> cachedGainKey{};double cachedGain=1.,smoothing=0.,preLevel=1.;int lastWidth=-1,workSize=0;std::vector<double> work;bool keyRunning=false;FilterKey cachedFilterKey{};std::array<ceq::Coeff,12> cachedTarget{},current{};std::array<std::array<ceq::State,ddstrip::maxChannels>,12> state{};ddstrip::Engine strip;ddstrip::KeyDelay keyDelay;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
 };
 // Original vector artwork inspired by the N8 Channel Settings reference.
 static const Colour panel(52,57,63), graphBG(17,21,24), ink(187,197,205), accent(62,126,49), muted(103,118,128), yellow(224,212,95);

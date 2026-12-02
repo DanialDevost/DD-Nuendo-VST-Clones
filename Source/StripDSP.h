@@ -3,6 +3,10 @@
 #include "EQCore.h"
 #include <cstdint>
 #include <vector>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#define DDSTRIP_SSE2 1
+#endif
 namespace ddstrip {
 enum Module : int { Gate, Comp, Eq, Tools, Sat, Limit, Count };
 // Compile the same DSP at two capacities; all algorithm settings are shared.
@@ -44,6 +48,33 @@ struct StereoFilterPlan {
   st.x2=st.x1;st.y2=st.y1;st.x1=st.y1=x;return x;
  }
 };
+// Stable filters are applied to planar double blocks. Preserve exactly the
+// last two input/output samples of unity stages for later automation.
+inline void filterBlock(double* x,int count,ceq::State& st,ceq::Coeff c,bool unity){
+ if(count<=0)return;
+ if(unity){if(count>1){st.x2=st.y2=x[count-2];}else{st.x2=st.x1;st.y2=st.y1;}st.x1=st.y1=x[count-1];return;}
+ double x1=st.x1,x2=st.x2,y1=st.y1,y2=st.y2;
+ for(int j=0;j<count;++j){const double v=x[j],y=c.b0*v+c.b1*x1+c.b2*x2-c.a1*y1-c.a2*y2;x2=x1;x1=v;y2=y1;y1=y;x[j]=y;}
+ st={x1,x2,y1,y2};
+}
+inline void multiplyBlock(double* x,const double* g,int count){
+ int j=0;
+#ifdef DDSTRIP_SSE2
+ for(;j+1<count;j+=2)_mm_storeu_pd(x+j,_mm_mul_pd(_mm_loadu_pd(x+j),_mm_loadu_pd(g+j)));
+#endif
+ for(;j<count;++j)x[j]*=g[j];
+}
+inline void filterStereoBlock(double* l,double* r,int count,ceq::State& ls,ceq::State& rs,ceq::Coeff c,bool unity){
+ if(unity||count<=0){filterBlock(l,count,ls,c,unity);filterBlock(r,count,rs,c,unity);return;}
+#ifdef DDSTRIP_SSE2
+ auto x1=_mm_set_pd(rs.x1,ls.x1),x2=_mm_set_pd(rs.x2,ls.x2),y1=_mm_set_pd(rs.y1,ls.y1),y2=_mm_set_pd(rs.y2,ls.y2);
+ const auto b0=_mm_set1_pd(c.b0),b1=_mm_set1_pd(c.b1),b2=_mm_set1_pd(c.b2),a1=_mm_set1_pd(c.a1),a2=_mm_set1_pd(c.a2);
+ for(int j=0;j<count;++j){const auto v=_mm_set_pd(r[j],l[j]);const auto y=_mm_sub_pd(_mm_sub_pd(_mm_add_pd(_mm_add_pd(_mm_mul_pd(b0,v),_mm_mul_pd(b1,x1)),_mm_mul_pd(b2,x2)),_mm_mul_pd(a1,y1)),_mm_mul_pd(a2,y2));x2=x1;x1=v;y2=y1;y1=y;_mm_store_sd(l+j,y);_mm_storeh_pd(r+j,y);}
+ double v[2];_mm_storeu_pd(v,x1);ls.x1=v[0];rs.x1=v[1];_mm_storeu_pd(v,x2);ls.x2=v[0];rs.x2=v[1];_mm_storeu_pd(v,y1);ls.y1=v[0];rs.y1=v[1];_mm_storeu_pd(v,y2);ls.y2=v[0];rs.y2=v[1];
+#else
+ filterBlock(l,count,ls,c,false);filterBlock(r,count,rs,c,false);
+#endif
+}
 using Order=std::array<int,Count>;
 constexpr Order defaultOrder{Gate,Comp,Eq,Tools,Sat,Limit};
 inline int pack(Order a){int x=0;for(int i=0;i<Count;++i)x|=(a[i]&7)<<(3*i);return x;}
@@ -126,6 +157,15 @@ public:
   const auto cap=ring.size(),write=std::size_t(frame%cap),read=(write+1==cap?0:write+1);
   for(int ch=0;ch<total;++ch){const double in=x[ch];x[ch]=ring[read][ch];ring[write][ch]=in;}++frame;
  }
+ // No frame construction or division in the inner loop. Same ring layout
+ // as sample processing, so switching paths preserves delay history.
+ template<class T> void delayBlock(T* const* x,int n,int count){
+  if(ring.empty()||count<=0)return;
+  if(wasOn){head=tail=0;wasOn=false;gain=1;warm=0;}lastActive=-1;
+  const auto cap=ring.size();auto w=std::size_t(frame%cap);
+  for(int j=0;j<count;++j){const auto r=w+1==cap?0:w+1;for(int ch=0;ch<n;++ch){const double in=x[ch][j];x[ch][j]=T(ring[r][ch]);ring[w][ch]=in;}w=r;}
+  frame+=std::uint64_t(count);
+ }
  double processGain(Frame& x,int n,int total=-1){
   if(ring.empty())return 1.;
   n=std::clamp(n,0,maxChannels);total=total<0?n:std::clamp(total,n,maxChannels);
@@ -200,8 +240,17 @@ public:
   p=s;configured=true;minGain.fill(1.);
  }
  void delayOnly(Frame& x,int total){limiter.delayOnly(x,total);}
+ template<class T> void delayBlock(T* const* x,int n,int count){limiter.delayBlock(x,n,count);}
  double reduction(int m)const{return minGain[m]>=1.?0.:std::clamp(-db(minGain[m]),0.,60.);}
  void clearChannels(int from,int to){for(int ch=std::max(0,from);ch<std::min(to,maxChannels);++ch){deState[ch]={};dcX[ch]=dcY[ch]=0.;}}
+ // Linked envelope computed sample-accurately, then applied in packed
+ // operations to each planar channel. Workspace is allocated by prepareToPlay.
+ void compressBlock(double* const* x,int n,int count,const double* key,double* gains){
+  if(!p.comp){compGain=1;return;}
+  for(int j=0;j<count;++j){double detector=0.;if(p.compExternal)detector=key?std::max(0.,key[j]):0.;else for(int ch=0;ch<n;++ch)detector=std::max(detector,std::abs(x[ch][j]));
+   const double target=curve.gain(detector);compGain+=(target-compGain)*(target<compGain?compAtk:compRel);gains[j]=compGain*makeup;meterGain(Comp,compGain);}
+  for(int ch=0;ch<n;++ch)multiplyBlock(x[ch],gains,count);
+ }
  void process(int m,Frame& x,int n,double externalPeak=0.,int total=-1){
   switch(m){
    case Gate:{
