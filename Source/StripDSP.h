@@ -50,11 +50,11 @@ struct StereoFilterPlan {
 };
 // Stable filters are applied to planar double blocks. Preserve exactly the
 // last two input/output samples of unity stages for later automation.
-inline void filterBlock(double* x,int count,ceq::State& st,ceq::Coeff c,bool unity){
+template<class T> inline void filterBlock(T* x,int count,ceq::State& st,ceq::Coeff c,bool unity){
  if(count<=0)return;
  if(unity){if(count>1){st.x2=st.y2=x[count-2];}else{st.x2=st.x1;st.y2=st.y1;}st.x1=st.y1=x[count-1];return;}
  double x1=st.x1,x2=st.x2,y1=st.y1,y2=st.y2;
- for(int j=0;j<count;++j){const double v=x[j],y=c.b0*v+c.b1*x1+c.b2*x2-c.a1*y1-c.a2*y2;x2=x1;x1=v;y2=y1;y1=y;x[j]=y;}
+ for(int j=0;j<count;++j){const double v=x[j],y=c.b0*v+c.b1*x1+c.b2*x2-c.a1*y1-c.a2*y2;x2=x1;x1=v;y2=y1;y1=y;x[j]=T(y);}
  st={x1,x2,y1,y2};
 }
 inline void multiplyBlock(double* x,const double* g,int count){
@@ -63,6 +63,16 @@ inline void multiplyBlock(double* x,const double* g,int count){
  for(;j+1<count;j+=2)_mm_storeu_pd(x+j,_mm_mul_pd(_mm_loadu_pd(x+j),_mm_loadu_pd(g+j)));
 #endif
  for(;j<count;++j)x[j]*=g[j];
+}
+inline void multiplyBlock(float* x,const float* g,int count){
+ int j=0;
+#ifdef DDSTRIP_SSE2
+ for(;j+3<count;j+=4)_mm_storeu_ps(x+j,_mm_mul_ps(_mm_loadu_ps(x+j),_mm_loadu_ps(g+j)));
+#endif
+ for(;j<count;++j)x[j]*=g[j];
+}
+inline void filterStereoBlock(float* l,float* r,int count,ceq::State& ls,ceq::State& rs,ceq::Coeff c,bool unity){
+ filterBlock(l,count,ls,c,unity);filterBlock(r,count,rs,c,unity);
 }
 inline void filterStereoBlock(double* l,double* r,int count,ceq::State& ls,ceq::State& rs,ceq::Coeff c,bool unity){
  if(unity||count<=0){filterBlock(l,count,ls,c,unity);filterBlock(r,count,rs,c,unity);return;}
@@ -89,15 +99,32 @@ inline double compReduction(double level,double threshold,double ratio,double kn
 // constants. Above the knee the dB formula reduces to one power operation.
 struct CompCurve {
  double threshold=-18,slope=.75,knee=6,lower=0,upper=0,scale=1,kneeScale=0;
+ static constexpr int tableSize=1024;
+ std::array<double,tableSize+1> mantissa{};
+ std::array<double,2048> exponent{};
+ double cachedSlope=-1;
+ void buildTable(){
+  if(cachedSlope==slope)return;cachedSlope=slope;
+  for(int i=0;i<=tableSize;++i)mantissa[i]=std::pow(1.+double(i)/tableSize,-slope);
+  for(int i=0;i<2048;++i)exponent[i]=std::exp2(-slope*(i-1023));
+ }
+ double fastPower(double x)const{
+  // frexp keeps the approximation uniformly accurate across detector levels.
+  if(!std::isfinite(x))return std::pow(x,-slope);
+  int e=0;const double m=std::frexp(x,&e)*2.;const int k=e-1+1023;
+  if(k<0||k>=2048)return std::pow(x,-slope);
+  const double u=(m-1.)*tableSize;const int i=std::min(tableSize-1,int(u));
+  return exponent[k]*(mantissa[i]+(mantissa[i+1]-mantissa[i])*(u-i));
+ }
  void configure(double th,double ratio,double k){
   threshold=th;slope=1.-1./std::max(1.,ratio);knee=std::max(0.,k);
   lower=lin(threshold-knee*.5);upper=lin(threshold+knee*.5);
-  scale=lin(threshold*slope);kneeScale=knee>0?slope/(2.*knee):0.;
+  scale=lin(threshold*slope);kneeScale=knee>0?slope/(2.*knee):0.;buildTable();
  }
- double gain(double detector)const{
+ double gain(double detector,bool fast=false)const{
   detector=std::max(1e-12,detector);
   if(slope==0.||detector<=lower)return 1.;
-  if(detector>=upper)return scale*std::pow(detector,-slope);
+  if(detector>=upper)return scale*(fast?fastPower(detector):std::pow(detector,-slope));
   const double v=db(detector)-threshold+knee*.5;
   return lin(-kneeScale*v*v);
  }
@@ -147,12 +174,12 @@ class Limiter{
  double gain=1,release=1,input=1,ceiling=1;
  bool on=false,wasOn=false;
 public:
- int prepare(double sr){delay=std::max(TruePeakModel::taps,int(std::ceil(sr*.005)));ring.assign(std::size_t(delay+1),Frame{});queue.assign(std::size_t(delay+2),Entry{});frame=head=tail=0;warm=0;lastActive=-1;gain=1;on=wasOn=false;return delay;}
+ int prepare(double sr,bool zero=false){delay=zero?0:std::max(TruePeakModel::taps,int(std::ceil(sr*.005)));ring.assign(std::size_t(delay+1),Frame{});queue.assign(std::size_t(delay+2),Entry{});frame=head=tail=0;warm=0;lastActive=-1;gain=1;on=wasOn=false;return delay;}
  int latency()const{return delay;}
  void configure(bool active,double inDb,double ceilDb,double rel,double sr){on=active;if(active){input=lin(inDb);ceiling=lin(ceilDb-.1);release=pole(rel,sr);}}
  // Same ring and latency as the active limiter, no peak detection or gain.
  void delayOnly(Frame& x,int total){
-  if(ring.empty())return;
+  if(ring.empty()||delay==0)return;
   if(wasOn){head=tail=0;wasOn=false;gain=1;warm=0;}lastActive=-1;
   const auto cap=ring.size(),write=std::size_t(frame%cap),read=(write+1==cap?0:write+1);
   for(int ch=0;ch<total;++ch){const double in=x[ch];x[ch]=ring[read][ch];ring[write][ch]=in;}++frame;
@@ -160,14 +187,14 @@ public:
  // No frame construction or division in the inner loop. Same ring layout
  // as sample processing, so switching paths preserves delay history.
  template<class T> void delayBlock(T* const* x,int n,int count){
-  if(ring.empty()||count<=0)return;
+  if(ring.empty()||delay==0||count<=0)return;
   if(wasOn){head=tail=0;wasOn=false;gain=1;warm=0;}lastActive=-1;
   const auto cap=ring.size();auto w=std::size_t(frame%cap);
   for(int j=0;j<count;++j){const auto r=w+1==cap?0:w+1;for(int ch=0;ch<n;++ch){const double in=x[ch][j];x[ch][j]=T(ring[r][ch]);ring[w][ch]=in;}w=r;}
   frame+=std::uint64_t(count);
  }
  double processGain(Frame& x,int n,int total=-1){
-  if(ring.empty())return 1.;
+  if(ring.empty()||delay==0)return 1.;
   n=std::clamp(n,0,maxChannels);total=total<0?n:std::clamp(total,n,maxChannels);
   if(!on){delayOnly(x,total);return 1.;}
   // The ring carries the entire host main bus. Only the active subset
@@ -223,7 +250,7 @@ class Engine {
  std::array<double,Count> minGain{};
  void meterGain(int m,double v){minGain[m]=std::min(minGain[m],v);}
 public:
- int prepare(double sampleRate){configured=false;p={};sr=std::max(1000.,sampleRate);gateGain=compGain=deGain=1;gateOpen=true;hold=0;deState={};dcX={};dcY={};minGain.fill(1.);return limiter.prepare(sr);}
+ int prepare(double sampleRate,bool zero=false){configured=false;p={};sr=std::max(1000.,sampleRate);gateGain=compGain=deGain=1;gateOpen=true;hold=0;deState={};dcX={};dcY={};minGain.fill(1.);return limiter.prepare(sr,zero);}
  void begin(const Settings& s){
   if(!s.gate){gateGain=1;gateOpen=true;hold=0;}if(!s.comp)compGain=1;
   if(!s.tools){deGain=1;if(p.tools)deState={};}if(!s.sat&&p.sat){dcX={};dcY={};}
@@ -245,11 +272,14 @@ public:
  void clearChannels(int from,int to){for(int ch=std::max(0,from);ch<std::min(to,maxChannels);++ch){deState[ch]={};dcX[ch]=dcY[ch]=0.;}}
  // Linked envelope computed sample-accurately, then applied in packed
  // operations to each planar channel. Workspace is allocated by prepareToPlay.
- void compressBlock(double* const* x,int n,int count,const double* key,double* gains){
+ template<class T> void compressBlock(T* const* x,int n,int count,const double* key,T* gains,bool fast=false){
   if(!p.comp){compGain=1;return;}
-  for(int j=0;j<count;++j){double detector=0.;if(p.compExternal)detector=key?std::max(0.,key[j]):0.;else for(int ch=0;ch<n;++ch)detector=std::max(detector,std::abs(x[ch][j]));
-   const double target=curve.gain(detector);compGain+=(target-compGain)*(target<compGain?compAtk:compRel);gains[j]=compGain*makeup;meterGain(Comp,compGain);}
+  for(int j=0;j<count;++j){double detector=0.;if(p.compExternal)detector=key?std::max(0.,key[j]):0.;else for(int ch=0;ch<n;++ch)detector=std::max(detector,std::abs(double(x[ch][j])));
+   const double target=curve.gain(detector,fast);compGain+=(target-compGain)*(target<compGain?compAtk:compRel);gains[j]=T(compGain*makeup);meterGain(Comp,compGain);}
   for(int ch=0;ch<n;++ch)multiplyBlock(x[ch],gains,count);
+ }
+ template<class T> void moduleBlock(int m,T* const* x,int n,int count){
+  for(int j=0;j<count;++j){Frame f{};for(int ch=0;ch<n;++ch)f[ch]=x[ch][j];process(m,f,n);for(int ch=0;ch<n;++ch)x[ch][j]=T(f[ch]);}
  }
  void process(int m,Frame& x,int n,double externalPeak=0.,int total=-1){
   switch(m){

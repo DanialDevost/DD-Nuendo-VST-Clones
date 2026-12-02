@@ -2,6 +2,16 @@
 #include <iostream>
 #include <cstdlib>
 void check(bool b,const char* what){if(!b){std::cerr<<"FAIL: "<<what<<"\n";std::exit(1);}}
+static void testPhase2(){
+ using namespace ddstrip;
+ for(double th:{-60.,-30.,-12.,0.})for(double ratio:{1.,2.,4.,20.})for(double knee:{0.,3.,12.}){
+  CompCurve c;c.configure(th,ratio,knee);
+  for(int i=0;i<4000;++i){double x=lin(-100.+i*.03);check(std::abs(db(c.gain(x,true))-db(c.gain(x)))<.0001,"LUT gain error");}
+ }
+ Engine e;check(e.prepare(48000,true)==0,"zero PDC");Settings p;e.begin(p);Frame x{};x[0]=.7;e.delayOnly(x,2);check(x[0]==.7,"zero sample delay");
+ float l[3]={.1f,.2f,.3f},r[3]={-.1f,-.2f,-.3f};float* ptr[]={l,r};e.delayBlock(ptr,2,3);check(l[0]==.1f&&r[2]==-.3f,"zero block delay");
+ ceq::State a{},b{};auto c=ceq::design({true,30.,12.,.707,ceq::Type::Bell},48000);float f[127];double z[127];for(int i=0;i<127;++i)f[i]=float(z[i]=std::sin(i*.03));for(int i=0;i<127;++i)z[i]=f[i];filterBlock(f,127,a,c,false);filterBlock(z,127,b,c,false);for(int i=0;i<127;++i)check(std::abs(f[i]-z[i])<1e-6,"float buffer double state parity");
+}
 static void testBlockDSP(){
  using namespace ddstrip;
  constexpr int N=127;std::array<std::array<double,N>,maxChannels> data{};std::array<double*,maxChannels> ptr{};for(int ch=0;ch<maxChannels;++ch)ptr[ch]=data[ch].data();
@@ -109,7 +119,7 @@ static void testFilterPlan(){
  }
  check(plan.count==0&&plan.unity[4],"filter returns to idle fast path");
 }
-int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();testCompMath();testBlockDSP();
+int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();testCompMath();testBlockDSP();testPhase2();
  for(int a=0;a<Count;++a)for(int b=0;b<Count;++b){auto o=move(defaultOrder,a,b);check(o[b]==defaultOrder[a],"move");check(unpack(pack(o))==o,"order round-trip");}
  check(unpack(0)==defaultOrder,"invalid order fallback");
  check(!limiterBeforeComp(defaultOrder),"default key undelayed");check(limiterBeforeComp(move(defaultOrder,5,0)),"limiter before compressor key alignment");
