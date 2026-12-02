@@ -2,6 +2,13 @@
 #include <iostream>
 #include <cstdlib>
 void check(bool b,const char* what){if(!b){std::cerr<<"FAIL: "<<what<<"\n";std::exit(1);}}
+static void testLinkedPeak(){
+ using namespace ddstrip;
+ constexpr int N=19;std::array<std::array<float,N>,maxChannels> f{};std::array<std::array<double,N>,maxChannels> z{};std::array<float*,maxChannels> fp{};std::array<double*,maxChannels> zp{};float fo[N]{};double zo[N]{};
+ for(int ch=0;ch<maxChannels;++ch){fp[ch]=f[ch].data();zp[ch]=z[ch].data();for(int j=0;j<N;++j)z[ch][j]=f[ch][j]=float(std::sin((ch+1)*(j+1)*.13));}
+ for(int n=1;n<=maxChannels;++n){linkedPeaks(fp.data(),n,N,fo);linkedPeaks(zp.data(),n,N,zo);for(int j=0;j<N;++j){float p=0;for(int ch=0;ch<n;++ch)p=std::max(p,std::abs(f[ch][j]));check(fo[j]==p&&zo[j]==p,"SIMD linked detector parity");}}
+ for(double knee:{.1,1.,6.,12.,24.})for(double ratio:{1.,2.,4.,20.,100.}){CompCurve c;c.configure(-18,ratio,knee);for(int i=0;i<=10000;++i){double x=c.lower+(c.upper-c.lower)*i/10000.;check(std::abs(db(c.gain(x,true))-db(c.gain(x)))<.0001,"soft knee interpolation error");}}
+}
 static void testLatencySwitch(){
  using namespace ddstrip;
  Engine e;check(e.prepare(48000)==240,"standard latency");Settings p;e.begin(p);
@@ -127,7 +134,7 @@ static void testFilterPlan(){
  }
  check(plan.count==0&&plan.unity[4],"filter returns to idle fast path");
 }
-int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();testCompMath();testBlockDSP();testPhase2();testLatencySwitch();
+int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();testCompMath();testBlockDSP();testPhase2();testLatencySwitch();testLinkedPeak();
  for(int a=0;a<Count;++a)for(int b=0;b<Count;++b){auto o=move(defaultOrder,a,b);check(o[b]==defaultOrder[a],"move");check(unpack(pack(o))==o,"order round-trip");}
  check(unpack(0)==defaultOrder,"invalid order fallback");
  check(!limiterBeforeComp(defaultOrder),"default key undelayed");check(limiterBeforeComp(move(defaultOrder,5,0)),"limiter before compressor key alignment");

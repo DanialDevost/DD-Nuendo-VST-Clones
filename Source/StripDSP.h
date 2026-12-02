@@ -3,6 +3,7 @@
 #include "EQCore.h"
 #include <cstdint>
 #include <vector>
+#include <type_traits>
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
 #define DDSTRIP_SSE2 1
@@ -57,6 +58,20 @@ template<class T> inline void filterBlock(T* x,int count,ceq::State& st,ceq::Coe
  for(int j=0;j<count;++j){const double v=x[j],y=c.b0*v+c.b1*x1+c.b2*x2-c.a1*y1-c.a2*y2;x2=x1;x1=v;y2=y1;y1=y;x[j]=T(y);}
  st={x1,x2,y1,y2};
 }
+template<class T> inline void linkedPeaks(T* const* x,int n,int count,T* out){
+ if(n<=0){std::fill(out,out+count,T(0));return;}
+ int j=0;
+#ifdef DDSTRIP_SSE2
+ if constexpr(std::is_same_v<T,float>){
+  const auto mask=_mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
+  for(;j+3<count;j+=4){auto p=_mm_setzero_ps();for(int ch=0;ch<n;++ch)p=_mm_max_ps(_mm_and_ps(_mm_loadu_ps(x[ch]+j),mask),p);_mm_storeu_ps(out+j,p);}
+ }else{
+  const auto mask=_mm_castsi128_pd(_mm_set_epi32(0x7fffffff,-1,0x7fffffff,-1));
+  for(;j+1<count;j+=2){auto p=_mm_setzero_pd();for(int ch=0;ch<n;++ch)p=_mm_max_pd(_mm_and_pd(_mm_loadu_pd(x[ch]+j),mask),p);_mm_storeu_pd(out+j,p);}
+ }
+#endif
+ for(;j<count;++j){T p=0;for(int ch=0;ch<n;++ch)p=std::max(p,std::abs(x[ch][j]));out[j]=p;}
+}
 inline void multiplyBlock(double* x,const double* g,int count){
  int j=0;
 #ifdef DDSTRIP_SSE2
@@ -103,10 +118,12 @@ struct CompCurve {
  std::array<double,tableSize+1> mantissa{};
  std::array<double,2048> exponent{};
  double cachedSlope=-1;
+ static constexpr int kneeSize=2048;
+ std::array<double,kneeSize+1> kneeTable{};double kneeInv=0.;double lastKnee=-1,lastKneeSlope=-1;
  void buildTable(){
   if(cachedSlope==slope)return;cachedSlope=slope;
   for(int i=0;i<=tableSize;++i)mantissa[i]=std::pow(1.+double(i)/tableSize,-slope);
-  for(int i=0;i<2048;++i)exponent[i]=std::exp2(-slope*(i-1023));
+  const double step=std::exp2(-slope);exponent[1023]=1.;for(int i=1024;i<2048;++i)exponent[i]=exponent[i-1]*step;for(int i=1022;i>=0;--i)exponent[i]=exponent[i+1]/step;
  }
  double fastPower(double x)const{
   // frexp keeps the approximation uniformly accurate across detector levels.
@@ -120,11 +137,14 @@ struct CompCurve {
   threshold=th;slope=1.-1./std::max(1.,ratio);knee=std::max(0.,k);
   lower=lin(threshold-knee*.5);upper=lin(threshold+knee*.5);
   scale=lin(threshold*slope);kneeScale=knee>0?slope/(2.*knee):0.;buildTable();
+  kneeInv=upper>lower?kneeSize/(upper-lower):0.;
+  if(knee>0&&(lastKnee!=knee||lastKneeSlope!=slope)){lastKnee=knee;lastKneeSlope=slope;const double span=lin(knee)-1.;for(int i=0;i<=kneeSize;++i){const double v=db(1.+span*double(i)/kneeSize);kneeTable[i]=lin(-kneeScale*v*v);}}
  }
  double gain(double detector,bool fast=false)const{
   detector=std::max(1e-12,detector);
   if(slope==0.||detector<=lower)return 1.;
   if(detector>=upper)return scale*(fast?fastPower(detector):std::pow(detector,-slope));
+  if(fast&&kneeInv>0.){const double u=std::clamp((detector-lower)*kneeInv,0.,double(kneeSize));const int i=std::min(kneeSize-1,int(u));return kneeTable[i]+(kneeTable[i+1]-kneeTable[i])*(u-i);}
   const double v=db(detector)-threshold+knee*.5;
   return lin(-kneeScale*v*v);
  }
@@ -276,7 +296,8 @@ public:
  // operations to each planar channel. Workspace is allocated by prepareToPlay.
  template<class T> void compressBlock(T* const* x,int n,int count,const double* key,T* gains,bool fast=false){
   if(!p.comp){compGain=1;return;}
-  for(int j=0;j<count;++j){double detector=0.;if(p.compExternal)detector=key?std::max(0.,key[j]):0.;else for(int ch=0;ch<n;++ch)detector=std::max(detector,std::abs(double(x[ch][j])));
+  if(!p.compExternal)linkedPeaks(x,n,count,gains);
+  for(int j=0;j<count;++j){const double detector=p.compExternal?(key?std::max(0.,key[j]):0.):double(gains[j]);
    const double target=curve.gain(detector,fast);compGain+=(target-compGain)*(target<compGain?compAtk:compRel);gains[j]=T(compGain*makeup);meterGain(Comp,compGain);}
   for(int ch=0;ch<n;++ch)multiplyBlock(x[ch],gains,count);
  }
