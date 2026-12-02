@@ -61,6 +61,10 @@ public: WidthParam(const StringArray& choices):AudioParameterChoice(ParameterID{
  bool isAutomatable()const override{return false;}
 };
 class EQ final : public AudioProcessor, private Timer {
+ enum RawIndex {raw_preOn,raw_preLCOn,raw_preHCOn,raw_preLC,raw_preHC,raw_preLCSlope,raw_preHCSlope,raw_preGain,raw_prePhase,raw_gateOn,raw_compOn,raw_compExternal,raw_deOn,raw_satOn,raw_limitOn,raw_gateThreshold,raw_gateRange,raw_gateAttack,raw_gateHold,raw_gateRelease,raw_compThreshold,raw_compRatio,raw_compAttack,raw_compRelease,raw_compKnee,raw_compMakeup,raw_deFreq,raw_deThreshold,raw_deRange,raw_deAttack,raw_deRelease,raw_satDrive,raw_satMix,raw_satOutput,raw_limitInput,raw_limitCeiling,raw_limitRelease,raw_count};
+ std::array<std::atomic<float>*,raw_count> raw{};
+ float value(RawIndex i)const{return raw[i]->load(std::memory_order_relaxed);}
+ void bindRaw(){const char* names[]={"preOn","preLCOn","preHCOn","preLC","preHC","preLCSlope","preHCSlope","preGain","prePhase","gateOn","compOn","compExternal","deOn","satOn","limitOn","gateThreshold","gateRange","gateAttack","gateHold","gateRelease","compThreshold","compRatio","compAttack","compRelease","compKnee","compMakeup","deFreq","deThreshold","deRange","deAttack","deRelease","satDrive","satMix","satOutput","limitInput","limitCeiling","limitRelease"};for(int i=0;i<raw_count;++i)raw[i]=params.getRawParameterValue(names[i]);}
 public:
  static String id(int i,const char* suffix){return "b"+String(i+1)+suffix;}
  static StringArray widthChoices(){StringArray a{"Mono","Stereo"};for(int n=3;n<=16;++n)a.add(String(n)+" ch");a.add("All main pins");return a;}
@@ -95,7 +99,7 @@ public:
  l.add(std::make_unique<WidthParam>(widthChoices()));
  return l;}
  AudioProcessorValueTreeState params{*this,nullptr,"ChannelStripState",layout()};
- EQ():AudioProcessor(BusesProperties().withInput("Input",AudioChannelSet::stereo(),true).withInput("Sidechain",AudioChannelSet::stereo(),true).withOutput("Output",AudioChannelSet::stereo(),true)),embed(*this){global=params.getRawParameterValue("eqOn");for(int i=0;i<4;++i){on[i]=params.getRawParameterValue(id(i,"on"));hz[i]=params.getRawParameterValue(id(i,"hz"));db[i]=params.getRawParameterValue(id(i,"db"));q[i]=params.getRawParameterValue(id(i,"q"));type[i]=(i==0||i==3)?params.getRawParameterValue(id(i,"type")):nullptr;}startTimerHz(30);}
+ EQ():AudioProcessor(BusesProperties().withInput("Input",AudioChannelSet::stereo(),true).withInput("Sidechain",AudioChannelSet::stereo(),true).withOutput("Output",AudioChannelSet::stereo(),true)),embed(*this){bindRaw();global=params.getRawParameterValue("eqOn");for(int i=0;i<4;++i){on[i]=params.getRawParameterValue(id(i,"on"));hz[i]=params.getRawParameterValue(id(i,"hz"));db[i]=params.getRawParameterValue(id(i,"db"));q[i]=params.getRawParameterValue(id(i,"q"));type[i]=(i==0||i==3)?params.getRawParameterValue(id(i,"type")):nullptr;}startTimerHz(30);}
  ~EQ() override {stopTimer();}
  void timerCallback() override {const char* ids[]={"gateGR","compGR","deGR","limitGR"};const int mods[]={ddstrip::Gate,ddstrip::Comp,ddstrip::Tools,ddstrip::Limit};const char* enables[]={"gateOn","compOn","deOn","limitOn"};for(int i=0;i<4;++i){auto* p=params.getParameter(ids[i]);float v=p->convertTo0to1(pre(enables[i])>.5f?jlimit(0.f,i==0?80.f:24.f,std::abs(gr(mods[i]))):0.f);if(std::abs(p->getValue()-v)>.0001f)p->setValueNotifyingHost(v);}}
  ceq::Band band(int i) const {int t=type[i]?int(type[i]->load()):0;return {on[i]->load()>.5f,hz[i]->load(),db[i]->load(),q[i]->load(),t==0?ceq::Type::Bell:t==1?(i==0?ceq::Type::LowShelf:ceq::Type::HighShelf):(i==0?ceq::Type::HighPass:ceq::Type::LowPass)};}
@@ -113,7 +117,7 @@ public:
  }
  using FilterKey=std::array<float,28>;
  FilterKey filterKey()const{
-  FilterKey k{};k[0]=pre("preOn");k[1]=pre("preLCOn");k[2]=pre("preHCOn");k[3]=pre("preLC");k[4]=pre("preHC");k[5]=pre("preLCSlope");k[6]=pre("preHCSlope");k[7]=enabled()?1.f:0.f;
+  FilterKey k{};k[0]=value(raw_preOn);k[1]=value(raw_preLCOn);k[2]=value(raw_preHCOn);k[3]=value(raw_preLC);k[4]=value(raw_preHC);k[5]=value(raw_preLCSlope);k[6]=value(raw_preHCSlope);k[7]=enabled()?1.f:0.f;
   for(int i=0;i<4;++i){int j=8+i*5;k[j]=on[i]->load();k[j+1]=hz[i]->load();k[j+2]=db[i]->load();k[j+3]=q[i]->load();k[j+4]=type[i]?type[i]->load():0.f;}return k;
  }
  std::array<ceq::Coeff,12> coeffs()const{return designFilters(filterKey());}
@@ -135,8 +139,8 @@ public:
  void moveModule(int from,int to){if(from==to)return;orderCode.store(ddstrip::pack(ddstrip::move(order(),from,to)));updateHostDisplay();}
  float gr(int m)const{return meters[m].load();}
  ddstrip::Settings stripSettings(bool activeOnly=false)const{ddstrip::Settings x;
- x.gate=pre("gateOn")>.5f;x.comp=pre("compOn")>.5f;x.compExternal=pre("compExternal")>.5f;x.tools=pre("deOn")>.5f;x.sat=pre("satOn")>.5f;x.limit=pre("limitOn")>.5f;
- #define READ_STRIP(v) x.v=pre(#v)
+ x.gate=value(raw_gateOn)>.5f;x.comp=value(raw_compOn)>.5f;x.compExternal=value(raw_compExternal)>.5f;x.tools=value(raw_deOn)>.5f;x.sat=value(raw_satOn)>.5f;x.limit=value(raw_limitOn)>.5f;
+ #define READ_STRIP(v) x.v=value(raw_##v)
  if(!activeOnly||x.gate){READ_STRIP(gateThreshold);READ_STRIP(gateRange);READ_STRIP(gateAttack);READ_STRIP(gateHold);READ_STRIP(gateRelease);}
  if(!activeOnly||x.comp){READ_STRIP(compThreshold);READ_STRIP(compRatio);READ_STRIP(compAttack);READ_STRIP(compRelease);READ_STRIP(compKnee);READ_STRIP(compMakeup);}
  if(!activeOnly||x.tools){READ_STRIP(deFreq);READ_STRIP(deThreshold);READ_STRIP(deRange);READ_STRIP(deAttack);READ_STRIP(deRelease);}
@@ -144,13 +148,14 @@ public:
  if(!activeOnly||x.limit){READ_STRIP(limitInput);READ_STRIP(limitCeiling);READ_STRIP(limitRelease);}
  #undef READ_STRIP
  return x;}
- double preTarget()const{return pre("preOn")>.5f?std::pow(10.,pre("preGain")/20.)*(pre("prePhase")>.5f?-1.:1.):1.;}
+ std::array<float,3> preGainKey()const{return {value(raw_preOn),value(raw_preGain),value(raw_prePhase)};}
+ static double preTarget(const std::array<float,3>& k){return k[0]>.5f?ddstrip::lin(k[1])*(k[2]>.5f?-1.:1.):1.;}
  RangedAudioParameter* param(int i,const char* s){return params.getParameter(id(i,s));}
  void set(int i,const char* s,float v){auto* p=param(i,s);if(p)p->setValueNotifyingHost(p->convertTo0to1(v));}
  void gesture(int i,bool start){if(i<0)return;for(auto s:{"hz","db"}){auto* p=param(i,s);if(start)p->beginChangeGesture();else p->endChangeGesture();}}
  void toggle(int i){auto* p=param(i,"on");p->beginChangeGesture();p->setValueNotifyingHost(p->getValue()>.5f?0.f:1.f);p->endChangeGesture();}
  void move(int i,float x,float y){set(i,"hz",float(ceq::xToHz(x)));auto t=band(i).type;if(t!=ceq::Type::HighPass&&t!=ceq::Type::LowPass)set(i,"db",jlimit(-24.f,24.f,(.5f-y)*48.f));}
- void prepareToPlay(double s,int)override{negotiatedMain.store(getMainBusNumInputChannels());negotiatedKey.store(getChannelCountOfBus(true,1));sr.store(s);cachedFilterKey=filterKey();cachedTarget=designFilters(cachedFilterKey);current=cachedTarget;state={};lastWidth=-1;preLevel=preTarget();keyRunning=false;const int latency=strip.prepare(s);keyDelay.prepare(latency);setLatencySamples(latency);for(auto& m:meters)m.store(0); }
+ void prepareToPlay(double s,int)override{negotiatedMain.store(getMainBusNumInputChannels());negotiatedKey.store(getChannelCountOfBus(true,1));sr.store(s);cachedFilterKey=filterKey();cachedTarget=designFilters(cachedFilterKey);current=cachedTarget;state={};lastWidth=-1;cachedGainKey=preGainKey();cachedGain=preLevel=preTarget(cachedGainKey);smoothing=1.-std::exp(-1./(.005*sampleRate()));keyRunning=false;const int latency=strip.prepare(s);keyDelay.prepare(latency);setLatencySamples(latency);for(auto& m:meters)m.store(0); }
  void releaseResources()override{}
  bool isBusesLayoutSupported(const BusesLayout& l)const override{
   if(l.inputBuses.size()!=2||l.outputBuses.size()!=1)return false;
@@ -168,7 +173,7 @@ public:
  }
  bool supportsDoublePrecisionProcessing()const override{return true;}
  template<class T> void run(AudioBuffer<T>& b){
-  ScopedNoDenormals no;const auto fk=filterKey();if(fk!=cachedFilterKey){cachedFilterKey=fk;cachedTarget=designFilters(fk);}const auto& target=cachedTarget;const auto gain=preTarget();const double a=1.-std::exp(-1./(.005*sampleRate()));auto program=getBusBuffer(b,false,0);auto key=getBusBuffer(b,true,1);
+  ScopedNoDenormals no;const auto fk=filterKey();if(fk!=cachedFilterKey){cachedFilterKey=fk;cachedTarget=designFilters(fk);}const auto& target=cachedTarget;const auto gk=preGainKey();if(gk!=cachedGainKey){cachedGainKey=gk;cachedGain=preTarget(gk);}const double gain=cachedGain,a=smoothing;auto program=getBusBuffer(b,false,0);auto key=getBusBuffer(b,true,1);
   auto ptr=program.getArrayOfWritePointers();auto keyPtr=key.getArrayOfReadPointers();const int total=std::min(ddstrip::maxChannels,program.getNumChannels()),kn=ddstrip::detectorChannels(key.getNumChannels());
   const int n=total; // Always process the entire negotiated main bus.
   if(lastWidth!=n){const int lo=lastWidth<0?0:std::min(lastWidth,n),hi=lastWidth<0?ddstrip::maxChannels:std::max(lastWidth,n);for(auto& stage:state)for(int ch=lo;ch<hi;++ch)stage[ch]={};strip.clearChannels(lo,hi);lastWidth=n;}const auto path=order();const auto settings=stripSettings(true);strip.begin(settings);const bool useKey=settings.comp&&settings.compExternal&&kn>0;const bool delayedKey=useKey&&ddstrip::limiterBeforeComp(path);
@@ -210,7 +215,7 @@ public:
  auto width=v.getChildWithProperty("id","processingChannels");if(!width.isValid()){width=ValueTree("PARAM");width.setProperty("id","processingChannels",nullptr);v.appendChild(width,nullptr);}width.setProperty("value",ddstrip::allChannelsChoice,nullptr);
  params.replaceState(v);}}
 private:
- std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};std::atomic<int> negotiatedMain{2},negotiatedKey{2};double preLevel=1.;int lastWidth=-1;bool keyRunning=false;FilterKey cachedFilterKey{};std::array<ceq::Coeff,12> cachedTarget{},current{};std::array<std::array<ceq::State,ddstrip::maxChannels>,12> state{};ddstrip::Engine strip;ddstrip::KeyDelay keyDelay;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
+ std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};std::atomic<int> negotiatedMain{2},negotiatedKey{2};std::array<float,3> cachedGainKey{};double cachedGain=1.,smoothing=0.,preLevel=1.;int lastWidth=-1;bool keyRunning=false;FilterKey cachedFilterKey{};std::array<ceq::Coeff,12> cachedTarget{},current{};std::array<std::array<ceq::State,ddstrip::maxChannels>,12> state{};ddstrip::Engine strip;ddstrip::KeyDelay keyDelay;std::atomic<int> embeddedPage{ddstrip::Comp};std::atomic<int> orderCode{ddstrip::pack(ddstrip::defaultOrder)};std::array<std::atomic<float>,ddstrip::Count> meters{};Embedded embed;
 };
 // Original vector artwork inspired by the N8 Channel Settings reference.
 static const Colour panel(52,57,63), graphBG(17,21,24), ink(187,197,205), accent(62,126,49), muted(103,118,128), yellow(224,212,95);

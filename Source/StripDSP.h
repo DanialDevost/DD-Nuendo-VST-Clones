@@ -54,6 +54,23 @@ inline double db(double g){return 20.*std::log10(std::max(1e-12,g));}
 inline double pole(double ms,double sr){return 1.-std::exp(-1./(std::max(.01,ms)*.001*sr));}
 inline double peak(const Frame& x,int n){double v=0;for(int ch=0;ch<n;++ch)v=std::max(v,std::abs(x[ch]));return v;}
 inline double compReduction(double level,double threshold,double ratio,double knee){double over=level-threshold;double slope=1.-1./std::max(1.,ratio);if(knee<=0)return std::max(0.,over)*slope;if(over<=-knee*.5)return 0;if(over>=knee*.5)return over*slope;double v=over+knee*.5;return slope*v*v/(2.*knee);}
+// Exact original gain curve, with a linear threshold early-out and cached
+// constants. Above the knee the dB formula reduces to one power operation.
+struct CompCurve {
+ double threshold=-18,slope=.75,knee=6,lower=0,upper=0,scale=1,kneeScale=0;
+ void configure(double th,double ratio,double k){
+  threshold=th;slope=1.-1./std::max(1.,ratio);knee=std::max(0.,k);
+  lower=lin(threshold-knee*.5);upper=lin(threshold+knee*.5);
+  scale=lin(threshold*slope);kneeScale=knee>0?slope/(2.*knee):0.;
+ }
+ double gain(double detector)const{
+  detector=std::max(1e-12,detector);
+  if(slope==0.||detector<=lower)return 1.;
+  if(detector>=upper)return scale*std::pow(detector,-slope);
+  const double v=db(detector)-threshold+knee*.5;
+  return lin(-kneeScale*v*v);
+ }
+};
 struct Settings{
  bool gate=false,comp=false,tools=false,sat=false,limit=false,compExternal=false;
  double gateThreshold=-45,gateRange=60,gateAttack=2,gateHold=50,gateRelease=150;
@@ -109,10 +126,10 @@ public:
   const auto cap=ring.size(),write=std::size_t(frame%cap),read=(write+1==cap?0:write+1);
   for(int ch=0;ch<total;++ch){const double in=x[ch];x[ch]=ring[read][ch];ring[write][ch]=in;}++frame;
  }
- double process(Frame& x,int n,int total=-1){
-  if(ring.empty())return 0;
+ double processGain(Frame& x,int n,int total=-1){
+  if(ring.empty())return 1.;
   n=std::clamp(n,0,maxChannels);total=total<0?n:std::clamp(total,n,maxChannels);
-  if(!on){delayOnly(x,total);return 0.;}
+  if(!on){delayOnly(x,total);return 1.;}
   // The ring carries the entire host main bus. Only the active subset
   // participates in detection and gain reduction; remaining pins are delay-only.
   const bool widthChanged=lastActive>=0&&lastActive!=n;lastActive=n;
@@ -138,8 +155,10 @@ public:
   if(warm>0){--warm;gain=0;}else if(gain==0.||target<gain)gain=target;else gain+=(target-gain)*release;
   for(int ch=0;ch<n;++ch)x[ch]=out[ch]*gain;
   for(int ch=n;ch<total;++ch)x[ch]=out[ch];
-  ++frame;return warm?0.:std::max(0.,db(input/std::max(1e-12,gain)));
+  ++frame;return warm?1.:std::min(1.,std::max(1e-12,gain)/input);
  }
+ // Preserve the standalone dB-returning API for callers and tests.
+ double process(Frame& x,int n,int total=-1){return -db(processGain(x,n,total));}
 };
 // Match the external key to the program timeline when LIMIT precedes COMP.
 // Stores detector magnitude only; never sends key audio into the program.
@@ -156,15 +175,15 @@ class Engine {
  double gateGain=1,compGain=1,deGain=1;
  bool gateOpen=true;int hold=0;
  double gateAtk=1,gateRel=1,gateFloor=1,gateThresh=0,gateClose=0;
- double compAtk=1,compRel=1,makeup=1,deAtk=1,deRel=1,deThresh=0;
+ double compAtk=1,compRel=1,makeup=1,deAtk=1,deRel=1,deThresh=0;CompCurve curve;
  double satDrive=1,satMix=1,satOut=1,dcPole=0;
  ceq::Coeff deHP{};std::array<ceq::State,maxChannels> deState{};
  std::array<double,maxChannels> dcX{},dcY{};
  Limiter limiter;
- std::array<double,Count> meters{};
- void meter(int m,double v){meters[m]=std::max(meters[m],std::clamp(v,0.,60.));}
+ std::array<double,Count> minGain{};
+ void meterGain(int m,double v){minGain[m]=std::min(minGain[m],v);}
 public:
- int prepare(double sampleRate){configured=false;p={};sr=std::max(1000.,sampleRate);gateGain=compGain=deGain=1;gateOpen=true;hold=0;deState={};dcX={};dcY={};meters={};return limiter.prepare(sr);}
+ int prepare(double sampleRate){configured=false;p={};sr=std::max(1000.,sampleRate);gateGain=compGain=deGain=1;gateOpen=true;hold=0;deState={};dcX={};dcY={};minGain.fill(1.);return limiter.prepare(sr);}
  void begin(const Settings& s){
   if(!s.gate){gateGain=1;gateOpen=true;hold=0;}if(!s.comp)compGain=1;
   if(!s.tools){deGain=1;if(p.tools)deState={};}if(!s.sat&&p.sat){dcX={};dcY={};}
@@ -172,15 +191,16 @@ public:
    gateAtk=pole(s.gateAttack,sr);gateRel=pole(s.gateRelease,sr);gateFloor=lin(-s.gateRange);gateThresh=lin(s.gateThreshold);gateClose=lin(s.gateThreshold-3);}
   if(s.comp&&(!configured||!p.comp||s.compAttack!=p.compAttack||s.compRelease!=p.compRelease||s.compMakeup!=p.compMakeup)){
    compAtk=pole(s.compAttack,sr);compRel=pole(s.compRelease,sr);makeup=lin(s.compMakeup);}
+  if(s.comp&&(!configured||!p.comp||s.compThreshold!=p.compThreshold||s.compRatio!=p.compRatio||s.compKnee!=p.compKnee))curve.configure(s.compThreshold,s.compRatio,s.compKnee);
   if(s.tools&&(!configured||!p.tools||s.deAttack!=p.deAttack||s.deRelease!=p.deRelease||s.deThreshold!=p.deThreshold||s.deFreq!=p.deFreq)){
    deAtk=pole(s.deAttack,sr);deRel=pole(s.deRelease,sr);deThresh=lin(s.deThreshold);deHP=ceq::design({true,s.deFreq,0,.70710678,ceq::Type::HighPass},sr);}
   if(s.sat&&(!configured||!p.sat||s.satDrive!=p.satDrive||s.satMix!=p.satMix||s.satOutput!=p.satOutput)){
    satDrive=lin(s.satDrive);satMix=std::clamp(s.satMix*.01,0.,1.);satOut=lin(s.satOutput);dcPole=std::exp(-2.*ceq::pi*10./sr);}
   if(!configured||s.limit!=p.limit||(s.limit&&(s.limitInput!=p.limitInput||s.limitCeiling!=p.limitCeiling||s.limitRelease!=p.limitRelease)))limiter.configure(s.limit,s.limitInput,s.limitCeiling,s.limitRelease,sr);
-  p=s;configured=true;meters={};
+  p=s;configured=true;minGain.fill(1.);
  }
  void delayOnly(Frame& x,int total){limiter.delayOnly(x,total);}
- double reduction(int m)const{return meters[m];}
+ double reduction(int m)const{return minGain[m]>=1.?0.:std::clamp(-db(minGain[m]),0.,60.);}
  void clearChannels(int from,int to){for(int ch=std::max(0,from);ch<std::min(to,maxChannels);++ch){deState[ch]={};dcX[ch]=dcY[ch]=0.;}}
  void process(int m,Frame& x,int n,double externalPeak=0.,int total=-1){
   switch(m){
@@ -188,24 +208,24 @@ public:
     if(!p.gate){gateGain=1;gateOpen=true;hold=0;break;}
     double v=peak(x,n);if(v>=gateThresh||(gateOpen&&v>=gateClose)){gateOpen=true;hold=int(p.gateHold*.001*sr);}else if(hold>0)--hold;else gateOpen=false;
     double t=gateOpen?1.:gateFloor;gateGain+=(t-gateGain)*(t>gateGain?gateAtk:gateRel);
-    for(int ch=0;ch<n;++ch)x[ch]*=gateGain;meter(Gate,-db(gateGain));break;}
+    for(int ch=0;ch<n;++ch)x[ch]*=gateGain;meterGain(Gate,gateGain);break;}
    case Comp:{
     if(!p.comp){compGain=1;break;}
     const double detector=p.compExternal?std::max(0.,externalPeak):peak(x,n);
-    double t=lin(-compReduction(db(detector),p.compThreshold,p.compRatio,p.compKnee));
+    const double t=curve.gain(detector);
     compGain+=(t-compGain)*(t<compGain?compAtk:compRel);
-    for(int ch=0;ch<n;++ch)x[ch]*=compGain*makeup;meter(Comp,-db(compGain));break;}
+    const double applied=compGain*makeup;for(int ch=0;ch<n;++ch)x[ch]*=applied;meterGain(Comp,compGain);break;}
    case Tools:{
     if(!p.tools){deGain=1;break;}
     Frame hi{};for(int ch=0;ch<n;++ch)hi[ch]=deState[ch].tick(x[ch],deHP);
-    double excess=std::max(0.,db(peak(hi,n)/deThresh));double t=lin(-std::min(p.deRange,excess));
+    const double detector=peak(hi,n);const double t=detector<=deThresh?1.:lin(-std::min(p.deRange,db(detector/deThresh)));
     deGain+=(t-deGain)*(t<deGain?deAtk:deRel);
-    for(int ch=0;ch<n;++ch)x[ch]+=hi[ch]*(deGain-1.);meter(Tools,-db(deGain));break;}
+    for(int ch=0;ch<n;++ch)x[ch]+=hi[ch]*(deGain-1.);meterGain(Tools,deGain);break;}
    case Sat:{
     if(!p.sat)break;
     constexpr double bias=.18;const double origin=std::tanh(bias),normal=1./(1.-origin*origin);
     for(int ch=0;ch<n;++ch){double shaped=(std::tanh(x[ch]*satDrive+bias)-origin)*normal;double wet=shaped-dcX[ch]+dcPole*dcY[ch];dcX[ch]=shaped;dcY[ch]=wet;x[ch]=((1.-satMix)*x[ch]+satMix*wet)*satOut;}break;}
-   case Limit:meter(Limit,limiter.process(x,n,total));break;
+   case Limit:meterGain(Limit,limiter.processGain(x,n,total));break;
    default:break;
   }
  }

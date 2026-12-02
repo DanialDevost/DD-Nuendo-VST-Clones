@@ -2,6 +2,26 @@
 #include <iostream>
 #include <cstdlib>
 void check(bool b,const char* what){if(!b){std::cerr<<"FAIL: "<<what<<"\n";std::exit(1);}}
+static void testCompMath(){
+ using namespace ddstrip;
+ for(double threshold:{-80.,-48.,-18.,0.,12.})for(double ratio:{1.,1.1,2.,4.,20.,100.})for(double knee:{0.,.1,3.,6.,24.}){
+  CompCurve c;c.configure(threshold,ratio,knee);
+  for(int i=0;i<=1200;++i){const double detector=i==0?0.:lin(-160.+i*.16);
+   const double expected=lin(-compReduction(db(detector),threshold,ratio,knee));
+   check(std::abs(c.gain(detector)-expected)<2e-13,"optimized compressor curve matches original");}
+  for(double edge:{threshold-knee*.5,threshold+knee*.5})for(double offset:{-1e-8,0.,1e-8}){
+   const double detector=lin(edge+offset);check(std::abs(c.gain(detector)-lin(-compReduction(db(detector),threshold,ratio,knee)))<2e-13,"compressor knee boundary");}
+ }
+ Engine e;e.prepare(48000);double referenceGain=1.;
+ for(int block=0;block<100;++block){Settings p;p.comp=block%11!=0;p.compExternal=block%2!=0;p.compThreshold=-12-block%30;p.compRatio=1.+block%12;p.compKnee=block%8;p.compAttack=1.+block%7;p.compRelease=40.+block%15;p.compMakeup=block%5;
+  e.begin(p);double expectedMeter=0.;if(!p.comp)referenceGain=1.;
+  for(int j=0;j<127;++j){Frame x{};x[0]=.8*std::sin(.023*(block*127+j));x[1]=.6*std::cos(.033*(block*127+j));Frame original=x;double key=.7*std::abs(std::sin(.031*(block*127+j)));
+   if(p.comp){double detector=p.compExternal?key:peak(x,2);double target=lin(-compReduction(db(detector),p.compThreshold,p.compRatio,p.compKnee));referenceGain+=(target-referenceGain)*pole(target<referenceGain?p.compAttack:p.compRelease,48000);expectedMeter=std::max(expectedMeter,std::clamp(-db(referenceGain),0.,60.));}
+   e.process(Comp,x,2,key);
+   for(int ch=0;ch<2;++ch)check(std::abs(x[ch]-original[ch]*(p.comp?referenceGain*lin(p.compMakeup):1.))<2e-12,"compressor envelope parity");
+  }check(std::abs(e.reduction(Comp)-expectedMeter)<1e-10,"block meter equals per-sample dB peak");
+ }
+}
 static void testActivePath(){
  using namespace ddstrip;
  Settings p;auto idle=ActivePath::make(defaultOrder,p,false);check(idle.count==2&&idle.steps[0]==EqHistory&&idle.steps[1]==DelayOnly,"idle path only history and delay");
@@ -64,7 +84,7 @@ static void testFilterPlan(){
  }
  check(plan.count==0&&plan.unity[4],"filter returns to idle fast path");
 }
-int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();
+int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();testCompMath();
  for(int a=0;a<Count;++a)for(int b=0;b<Count;++b){auto o=move(defaultOrder,a,b);check(o[b]==defaultOrder[a],"move");check(unpack(pack(o))==o,"order round-trip");}
  check(unpack(0)==defaultOrder,"invalid order fallback");
  check(!limiterBeforeComp(defaultOrder),"default key undelayed");check(limiterBeforeComp(move(defaultOrder,5,0)),"limiter before compressor key alignment");
