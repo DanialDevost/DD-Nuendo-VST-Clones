@@ -95,7 +95,7 @@ inline bool paint(Bitmap b,const Snapshot& s){
   else text(b,{lamp,title.y,std::max(0,right-lamp),title.h},m.name,ink,true);
   if(showGR&&m.enabled&&title.h>=7){int bw=std::max(0,right-lamp-2);fill(b,{lamp,title.y+title.h-2,int(bw*std::clamp(m.gr/30.f,0.f,1.f)),1},m.colour);}
   if(comp){fill(b,sc,s.compExternal?shade(m.colour,.65f):rgba(37,45,51));frame(b,sc,s.compExternal?m.colour:edge);text(b,sc,"SC",s.compExternal?ink:muted,true);}
-  for(int i=0;i<m.count;++i){auto r=l.row(i);if(r.h<=0)continue;const auto& p=m.params[i];fill(b,r,rgba(28,34,38));frame(b,r,edge);
+  for(int i=0;i<m.count;++i){auto r=l.row(i);if(r.h<=0)continue;if(comp&&(i==3||i==5))r.w=l.autoButton(i).x;const auto& p=m.params[i];fill(b,r,rgba(28,34,38));frame(b,r,edge);
    int bw=std::max(0,r.w-2);if(r.h>=3)fill(b,{1,r.y+r.h-2,int(bw*std::clamp(p.normal,0.f,1.f)),1},shade(m.colour,.8f));
    char buf[32]{};valueText(buf,sizeof(buf),p,r.w>=75);
    if(r.w>=90){int mid=r.w/2;text(b,{3,r.y,mid-4,std::max(0,r.h-2)},p.label,muted);text(b,{mid,r.y,r.w-mid-3,std::max(0,r.h-2)},buf,ink,false,true);}
@@ -103,6 +103,8 @@ inline bool paint(Bitmap b,const Snapshot& s){
    else if(r.w>=48&&r.h>=7){int valueW=std::min(r.w-8,length(buf)*4+3);text(b,{2,r.y,r.w-valueW-3,r.h-1},p.label,muted);text(b,{r.w-valueW,r.y,valueW-2,r.h-1},buf,ink,false,true);}
    else{text(b,{2,r.y,r.w-4,std::max(0,r.h-1)},buf,ink,true);}
   }
+
+ if(page==ddstrip::Comp){for(int i:{3,5}){auto ar=l.autoButton(i);bool on=i==3?s.compAutoRelease:s.compAutoMakeup;fill(b,ar,on?shade(m.colour,.65f):rgba(37,45,51));frame(b,ar,on?m.colour:edge);text(b,ar,"A",on?ink:muted,true);}}
   return true;
  }
  fill(b,title,rgba(48,57,63));frame(b,title,edge);text(b,title,"PRE > ORDER",ink,true);
@@ -114,6 +116,5 @@ inline bool paint(Bitmap b,const Snapshot& s){
   if(m.enabled&&m.gr>0&&r.h>=6){int width=std::max(0,r.w-lamp-grip-3);fill(b,{lamp+1,r.y+r.h-2,int(width*std::clamp(m.gr/30.f,0.f,1.f)),1},m.colour);}
  }
  return true;
- if(page==ddstrip::Comp){for(int i:{3,5}){auto ar=l.autoButton(i);bool on=i==3?s.compAutoRelease:s.compAutoMakeup;fill(b,ar,on?shade(m.colour,.65f):rgba(37,45,51));frame(b,ar,on?m.colour:edge);text(b,ar,"A",on?ink:muted,true);}}
 }
 }
