@@ -20,7 +20,7 @@ namespace stripui {
 using namespace ddstrip;
 struct Spec {const char* id;const char* label;const char* unit;float min,max,def,step,skew;};
 constexpr Spec gate[]={{"gateThreshold","Threshold"," dB",-80,0,-45,.1f,1},{"gateRange","Range"," dB",0,80,60,.1f,1},{"gateAttack","Attack"," ms",.1f,100,2,.1f,.4f},{"gateHold","Hold"," ms",0,1000,50,1,.4f},{"gateRelease","Release"," ms",5,2000,150,1,.4f}};
-constexpr Spec comp[]={{"compThreshold","Threshold"," dB",-60,0,-18,.1f,1},{"compRatio","Ratio",":1",1,20,4,.1f,.5f},{"compAttack","Attack"," ms",.1f,100,10,.1f,.5f},{"compRelease","Release"," ms",1,2000,100,.1f,.4f},{"compKnee","Knee"," dB",0,24,6,.1f,1},{"compMakeup","Makeup"," dB",-12,24,0,.1f,1}};
+constexpr Spec comp[]={{"compThreshold","Threshold"," dB",-60,0,-18,.1f,1},{"compRatio","Ratio",":1",1,20,4,.1f,.5f},{"compAttack","Attack"," ms",.1f,100,10,.1f,.5f},{"compRelease","Release"," ms",1,2000,100,.1f,.4f},{"compKnee","Knee"," dB",0,24,6,.1f,1},{"compMakeup","Makeup"," dB",-12,24,0,.1f,1},{"compHold","Hold"," ms",0,5000,0,.1f,.4f},{"compAnalysis","Analysis"," %",0,100,0,1,1},{"compDryMix","DryMix"," %",0,100,0,1,1}};
 constexpr Spec de[]={{"deFreq","Frequency"," Hz",2000,16000,6500,1,.65f},{"deThreshold","Threshold"," dB",-60,0,-25,.1f,1},{"deRange","Range"," dB",0,24,12,.1f,1},{"deAttack","Attack"," ms",.1f,20,1,.1f,.45f},{"deRelease","Release"," ms",5,500,60,1,.45f}};
 constexpr Spec sat[]={{"satDrive","Drive"," dB",0,30,6,.1f,1},{"satMix","Mix"," %",0,100,100,.1f,1},{"satOutput","Output"," dB",-24,12,0,.1f,1}};
 constexpr Spec limit[]={{"limitInput","Input"," dB",-12,24,0,.1f,1},{"limitCeiling","Ceiling"," dBTP",-12,0,-1,.1f,1},{"limitRelease","Release"," ms",10,1000,100,1,.4f}};
@@ -61,10 +61,10 @@ public: WidthParam(const StringArray& choices):AudioParameterChoice(ParameterID{
  bool isAutomatable()const override{return false;}
 };
 class EQ final : public AudioProcessor, private Timer {
- enum RawIndex {raw_preOn,raw_preLCOn,raw_preHCOn,raw_preLC,raw_preHC,raw_preLCSlope,raw_preHCSlope,raw_preGain,raw_prePhase,raw_gateOn,raw_compOn,raw_compExternal,raw_deOn,raw_satOn,raw_limitOn,raw_gateThreshold,raw_gateRange,raw_gateAttack,raw_gateHold,raw_gateRelease,raw_compThreshold,raw_compRatio,raw_compAttack,raw_compRelease,raw_compKnee,raw_compMakeup,raw_deFreq,raw_deThreshold,raw_deRange,raw_deAttack,raw_deRelease,raw_satDrive,raw_satMix,raw_satOutput,raw_limitInput,raw_limitCeiling,raw_limitRelease,raw_compAutoRelease,raw_compAutoMakeup,raw_count};
+ enum RawIndex {raw_preOn,raw_preLCOn,raw_preHCOn,raw_preLC,raw_preHC,raw_preLCSlope,raw_preHCSlope,raw_preGain,raw_prePhase,raw_gateOn,raw_compOn,raw_compExternal,raw_deOn,raw_satOn,raw_limitOn,raw_gateThreshold,raw_gateRange,raw_gateAttack,raw_gateHold,raw_gateRelease,raw_compThreshold,raw_compRatio,raw_compAttack,raw_compRelease,raw_compKnee,raw_compMakeup,raw_deFreq,raw_deThreshold,raw_deRange,raw_deAttack,raw_deRelease,raw_satDrive,raw_satMix,raw_satOutput,raw_limitInput,raw_limitCeiling,raw_limitRelease,raw_compAutoRelease,raw_compAutoMakeup,raw_compHold,raw_compAnalysis,raw_compDryMix,raw_compSoftKnee,raw_compHighRatio,raw_count};
  std::array<std::atomic<float>*,raw_count> raw{};
  float value(RawIndex i)const{return raw[i]->load(std::memory_order_relaxed);}
- void bindRaw(){const char* names[]={"preOn","preLCOn","preHCOn","preLC","preHC","preLCSlope","preHCSlope","preGain","prePhase","gateOn","compOn","compExternal","deOn","satOn","limitOn","gateThreshold","gateRange","gateAttack","gateHold","gateRelease","compThreshold","compRatio","compAttack","compRelease","compKnee","compMakeup","deFreq","deThreshold","deRange","deAttack","deRelease","satDrive","satMix","satOutput","limitInput","limitCeiling","limitRelease","compAutoRelease","compAutoMakeup"};for(int i=0;i<raw_count;++i)raw[i]=params.getRawParameterValue(names[i]);}
+ void bindRaw(){const char* names[]={"preOn","preLCOn","preHCOn","preLC","preHC","preLCSlope","preHCSlope","preGain","prePhase","gateOn","compOn","compExternal","deOn","satOn","limitOn","gateThreshold","gateRange","gateAttack","gateHold","gateRelease","compThreshold","compRatio","compAttack","compRelease","compKnee","compMakeup","deFreq","deThreshold","deRange","deAttack","deRelease","satDrive","satMix","satOutput","limitInput","limitCeiling","limitRelease","compAutoRelease","compAutoMakeup","compHold","compAnalysis","compDryMix","compSoftKnee","compHighRatio"};for(int i=0;i<raw_count;++i)raw[i]=params.getRawParameterValue(names[i]);}
 public:
  static String id(int i,const char* suffix){return "b"+String(i+1)+suffix;}
  static StringArray widthChoices(){StringArray a{"Mono","Stereo"};for(int n=3;n<=16;++n)a.add(String(n)+" ch");a.add("All main pins");return a;}
@@ -87,7 +87,7 @@ public:
  l.add(std::make_unique<AudioParameterFloat>(ParameterID{"preGain",1},"Pre Gain",NormalisableRange<float>(-24.f,24.f,.1f),0.f));
  l.add(std::make_unique<AudioParameterBool>(ParameterID{"prePhase",1},"Pre Polarity Invert",false));
  // Append strip parameters after the original EQ/Pre parameter IDs.
- for(int m=0;m<ddstrip::Count;++m){const auto& mi=stripui::info[m];if(m!=ddstrip::Eq)l.add(std::make_unique<AudioParameterBool>(ParameterID{mi.enabled,1},String(mi.title)+" Enabled",false));for(int j=0;j<mi.count;++j){const auto& v=mi.specs[j];l.add(std::make_unique<AudioParameterFloat>(ParameterID{v.id,1},String(mi.name)+" "+v.label,NormalisableRange<float>(v.min,v.max,v.step,v.skew),v.def));}}
+ for(int m=0;m<ddstrip::Count;++m){const auto& mi=stripui::info[m];if(m!=ddstrip::Eq)l.add(std::make_unique<AudioParameterBool>(ParameterID{mi.enabled,1},String(mi.title)+" Enabled",false));for(int j=0;j<(m==ddstrip::Comp?6:mi.count);++j){const auto& v=mi.specs[j];l.add(std::make_unique<AudioParameterFloat>(ParameterID{v.id,1},String(mi.name)+" "+v.label,NormalisableRange<float>(v.min,v.max,v.step,v.skew),v.def));}}
  l.add(std::make_unique<MeterParam>("gateGR","Gate Gain Reduction",80));
  l.add(std::make_unique<MeterParam>("compGR","Comp Gain Reduction",24));
  l.add(std::make_unique<MeterParam>("deGR","De-Esser Gain Reduction",24));
@@ -99,6 +99,9 @@ public:
  l.add(std::make_unique<WidthParam>(widthChoices()));
  l.add(std::make_unique<AudioParameterBool>(ParameterID{"compAutoRelease",1},"Comp Auto Release",false));
  l.add(std::make_unique<AudioParameterBool>(ParameterID{"compAutoMakeup",1},"Comp Auto Makeup",false));
+ for(int i=6;i<9;++i){const auto& v=stripui::comp[i];l.add(std::make_unique<AudioParameterFloat>(ParameterID{v.id,1},String("COMP ")+v.label,NormalisableRange<float>(v.min,v.max,v.step,v.skew),v.def));}
+ l.add(std::make_unique<AudioParameterBool>(ParameterID{"compSoftKnee",1},"Comp Soft Knee",true));
+ l.add(std::make_unique<AudioParameterBool>(ParameterID{"compHighRatio",1},"Comp High Ratio",false));
  return l;}
  AudioProcessorValueTreeState params{*this,nullptr,"ChannelStripState",layout()};
  EQ():AudioProcessor(BusesProperties().withInput("Input",AudioChannelSet::stereo(),true).withInput("Sidechain",AudioChannelSet::stereo(),true).withOutput("Output",AudioChannelSet::stereo(),true)),embed(*this){bindRaw();global=params.getRawParameterValue("eqOn");for(int i=0;i<4;++i){on[i]=params.getRawParameterValue(id(i,"on"));hz[i]=params.getRawParameterValue(id(i,"hz"));db[i]=params.getRawParameterValue(id(i,"db"));q[i]=params.getRawParameterValue(id(i,"q"));type[i]=(i==0||i==3)?params.getRawParameterValue(id(i,"type")):nullptr;}const char* mids[]={"gateGR","compGR","deGR","limitGR"};for(int i=0;i<4;++i)meterParams[i]=params.getParameter(mids[i]);startTimerHz(30);}
@@ -151,7 +154,7 @@ public:
  x.gate=value(raw_gateOn)>.5f;x.comp=value(raw_compOn)>.5f;x.compExternal=value(raw_compExternal)>.5f;x.tools=value(raw_deOn)>.5f;x.sat=value(raw_satOn)>.5f;x.limit=value(raw_limitOn)>.5f;
  #define READ_STRIP(v) x.v=value(raw_##v)
  if(!activeOnly||x.gate){READ_STRIP(gateThreshold);READ_STRIP(gateRange);READ_STRIP(gateAttack);READ_STRIP(gateHold);READ_STRIP(gateRelease);}
- if(!activeOnly||x.comp){READ_STRIP(compThreshold);READ_STRIP(compRatio);READ_STRIP(compAttack);READ_STRIP(compRelease);READ_STRIP(compKnee);READ_STRIP(compMakeup);x.compAutoRelease=value(raw_compAutoRelease)>.5f;x.compAutoMakeup=value(raw_compAutoMakeup)>.5f;}
+ if(!activeOnly||x.comp){READ_STRIP(compThreshold);READ_STRIP(compRatio);READ_STRIP(compAttack);READ_STRIP(compRelease);READ_STRIP(compKnee);READ_STRIP(compMakeup);x.compAutoRelease=value(raw_compAutoRelease)>.5f;x.compAutoMakeup=value(raw_compAutoMakeup)>.5f;READ_STRIP(compHold);READ_STRIP(compAnalysis);READ_STRIP(compDryMix);x.compSoftKnee=value(raw_compSoftKnee)>.5f;x.compHighRatio=value(raw_compHighRatio)>.5f;}
  if(!activeOnly||x.tools){READ_STRIP(deFreq);READ_STRIP(deThreshold);READ_STRIP(deRange);READ_STRIP(deAttack);READ_STRIP(deRelease);}
  if(!activeOnly||x.sat){READ_STRIP(satDrive);READ_STRIP(satMix);READ_STRIP(satOutput);}
  if(!activeOnly||x.limit){READ_STRIP(limitInput);READ_STRIP(limitCeiling);READ_STRIP(limitRelease);}
@@ -302,18 +305,18 @@ class StripPanel final:public Component,private Timer{
  };
  struct Preview:Component{EQ& p;explicit Preview(EQ& x):p(x){}void paint(Graphics& g)override{paintGraph(g,p,getLocalBounds().toFloat(),false);}};
  struct Card:Component{
-  EQ& p;int module;Header header;ToggleButton enable{"In"},sidechain{"SC"},autoRel{"A"},autoMake{"A"};TextButton left{"<"},right{">"},openEQ{"EQ controls"};Preview preview;
-  std::unique_ptr<BA> enabled,sidechainA,autoRelA,autoMakeA;
+  EQ& p;int module;Header header;ToggleButton enable{"In"},sidechain{"SC"},autoRel{"A"},autoMake{"A"},softKnee{"S"},highRatio{"HI"};TextButton left{"<"},right{">"},openEQ{"EQ controls"};Preview preview;
+  std::unique_ptr<BA> enabled,sidechainA,autoRelA,autoMakeA,softKneeA,highRatioA;
   std::vector<std::unique_ptr<Slider>> controls;std::vector<std::unique_ptr<SA>> attachments;
   Card(EQ& x,int m,std::function<void(int)> shift,std::function<void(Point<int>)> drop,std::function<void()> eq):p(x),module(m),header(m,std::move(drop)),preview(x){
    const auto& mi=stripui::info[m];addAndMakeVisible(header);addAndMakeVisible(enable);addAndMakeVisible(left);addAndMakeVisible(right);
    enabled=std::make_unique<BA>(p.params,mi.enabled,enable);
-   if(m==ddstrip::Comp){addAndMakeVisible(sidechain);sidechain.setTooltip("External sidechain: use the dedicated Sidechain input as detector");sidechainA=std::make_unique<BA>(p.params,"compExternal",sidechain);addAndMakeVisible(autoRel);addAndMakeVisible(autoMake);autoRel.setTooltip("Program-dependent auto release");autoMake.setTooltip("Automatic makeup plus manual offset");autoRelA=std::make_unique<BA>(p.params,"compAutoRelease",autoRel);autoMakeA=std::make_unique<BA>(p.params,"compAutoMakeup",autoMake);}
+   if(m==ddstrip::Comp){addAndMakeVisible(sidechain);sidechain.setTooltip("External sidechain: use the dedicated Sidechain input as detector");sidechainA=std::make_unique<BA>(p.params,"compExternal",sidechain);addAndMakeVisible(autoRel);addAndMakeVisible(autoMake);autoRel.setTooltip("Program-dependent auto release");autoMake.setTooltip("Automatic makeup plus manual offset");autoRelA=std::make_unique<BA>(p.params,"compAutoRelease",autoRel);autoMakeA=std::make_unique<BA>(p.params,"compAutoMakeup",autoMake);addAndMakeVisible(softKnee);addAndMakeVisible(highRatio);softKnee.setTooltip("Soft Knee enable");highRatio.setTooltip("High Ratio: 20:1 override");softKneeA=std::make_unique<BA>(p.params,"compSoftKnee",softKnee);highRatioA=std::make_unique<BA>(p.params,"compHighRatio",highRatio);}
    left.onClick=[shift]{shift(-1);};right.onClick=[shift]{shift(1);};left.setTooltip("Move module left");right.setTooltip("Move module right");
    if(m==ddstrip::Eq){addAndMakeVisible(preview);addAndMakeVisible(openEQ);openEQ.onClick=std::move(eq);}
    for(int i=0;i<mi.count;++i){const auto& v=mi.specs[i];auto sl=std::make_unique<Slider>();sl->setName(v.label);sl->setSliderStyle(Slider::LinearHorizontal);sl->setTextBoxStyle(Slider::NoTextBox,false,0,0);sl->setSliderSnapsToMousePosition(false);sl->setMouseDragSensitivity(200);sl->setTextValueSuffix(v.unit);sl->setNumDecimalPlacesToDisplay(v.step>=1?0:1);sl->setDoubleClickReturnValue(true,v.def);sl->setColour(Slider::trackColourId,Colour(mi.colour));sl->setTooltip(String(v.label)+" — drag or scroll; double-click to reset");addAndMakeVisible(*sl);attachments.push_back(std::make_unique<SA>(p.params,v.id,*sl));controls.push_back(std::move(sl));}
   }
-  void resized()override{int w=getWidth();header.setBounds(2,2,w-4,25);enable.setBounds(4,29,w-50,21);if(module==ddstrip::Comp)sidechain.setBounds(w-42,50,39,18);left.setBounds(w-44,29,19,20);right.setBounds(w-23,29,19,20);preview.setBounds(7,70,w-14,66);openEQ.setBounds(7,148,w-14,25);for(int i=0;i<int(controls.size());++i)controls[i]->setBounds(6,176+i*32,w-12-((module==ddstrip::Comp&&(i==3||i==5))?25:0),18);if(module==ddstrip::Comp){autoRel.setBounds(w-30,176+3*32,27,18);autoMake.setBounds(w-30,176+5*32,27,18);}}
+  void resized()override{int w=getWidth();header.setBounds(2,2,w-4,25);enable.setBounds(4,29,w-50,21);if(module==ddstrip::Comp)sidechain.setBounds(w-42,50,39,18);left.setBounds(w-44,29,19,20);right.setBounds(w-23,29,19,20);preview.setBounds(7,70,w-14,66);openEQ.setBounds(7,148,w-14,25);for(int i=0;i<int(controls.size());++i)controls[i]->setBounds(6,176+i*32,w-12-((module==ddstrip::Comp&&(i==1||i==3||i==4||i==5))?25:0),18);if(module==ddstrip::Comp){autoRel.setBounds(w-30,176+3*32,27,18);autoMake.setBounds(w-30,176+5*32,27,18);softKnee.setBounds(w-30,176+4*32,27,18);highRatio.setBounds(w-30,176+1*32,27,18);}}
   void paint(Graphics& g)override{
    auto bounds=getLocalBounds().toFloat();const auto c=Colour(stripui::info[module].colour);
    g.setColour(Colour(45,54,60));g.fillRoundedRectangle(bounds.reduced(1),2);
@@ -323,7 +326,7 @@ class StripPanel final:public Component,private Timer{
     auto st=p.stripSettings();Path path;for(int i=0;i<=64;++i){double t=i/64.,input=-60.+60.*t,out=input;double yy=0;
      switch(module){
       case ddstrip::Gate:out=input-(input<st.gateThreshold?st.gateRange:0.);break;
-      case ddstrip::Comp:out=input-ddstrip::compReduction(input,st.compThreshold,st.compRatio,st.compKnee)+st.compMakeup+(st.compAutoMakeup?.5*ddstrip::compReduction(0.,st.compThreshold,st.compRatio,st.compKnee):0.);break;
+      case ddstrip::Comp:{const double ratio=st.compHighRatio?20.:st.compRatio,knee=st.compSoftKnee?st.compKnee:0.;const double wet=ddstrip::lin(-ddstrip::compReduction(input,st.compThreshold,ratio,knee)+st.compMakeup+(st.compAutoMakeup?.5*ddstrip::compReduction(0.,st.compThreshold,ratio,knee):0.));const double dry=st.compDryMix*.01;out=input+ddstrip::db(dry+(1.-dry)*wet);break;}
       case ddstrip::Tools:out=input-std::min(st.deRange,std::max(0.,input-st.deThreshold));break;
       case ddstrip::Sat:{double in=t*2.-1.;double origin=std::tanh(.18);double wet=(std::tanh(in*ddstrip::lin(st.satDrive)+.18)-origin)/(1-origin*origin);yy=.5-.5*std::clamp((in*(1-st.satMix*.01)+wet*st.satMix*.01)*ddstrip::lin(st.satOutput),-1.,1.);break;}
       case ddstrip::Limit:out=std::min(st.limitCeiling,input+st.limitInput);break;
@@ -362,7 +365,7 @@ public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x),stripPanel(x
  addAndMakeVisible(eqTab);addAndMakeVisible(stripTab);addChildComponent(stripPanel);
  eqTab.onClick=[this]{showStrip(false);};stripTab.onClick=[this]{showStrip(true);};
  setSize(690,415);showStrip(false);startTimerHz(15);}
- void showStrip(bool show){stripShown=show;eqTab.setToggleState(!show,dontSendNotification);stripTab.setToggleState(show,dontSendNotification);stripPanel.setVisible(show);graph.setVisible(!show);
+ void showStrip(bool show){stripShown=show;setSize(690,show?505:415);eqTab.setToggleState(!show,dontSendNotification);stripTab.setToggleState(show,dontSendNotification);stripPanel.setVisible(show);graph.setVisible(!show);
  for(auto* b:std::array<ToggleButton*,5>{{&master,&preOn,&hcOn,&lcOn,&phase}})b->setVisible(!show);
  for(auto& sl:preSlider)sl.setVisible(!show);for(auto& cb:slopeBox)cb.setVisible(!show);for(auto& c:controls){c.on.setVisible(!show);c.type.setVisible(!show);for(auto& sl:c.slider)sl.setVisible(!show);}repaint();}
  ~Editor()override{stopTimer();setLookAndFeel(nullptr);}
@@ -385,7 +388,7 @@ static void toggleModule(EQ& p,int module){
  if(auto* param=p.params.getParameter(stripui::info[module].enabled)){param->beginChangeGesture();param->setValueNotifyingHost(param->getValue()>.5f?0.f:1.f);param->endChangeGesture();}
 }
 static strip_embed::Snapshot embeddedSnapshot(EQ& p,int dragging){
- strip_embed::Snapshot s;s.compExternal=p.pre("compExternal")>.5f;s.compAutoRelease=p.pre("compAutoRelease")>.5f;s.compAutoMakeup=p.pre("compAutoMakeup")>.5f;s.page=p.rackPage();s.dragging=dragging;s.order=p.order();
+ strip_embed::Snapshot s;s.compExternal=p.pre("compExternal")>.5f;s.compAutoRelease=p.pre("compAutoRelease")>.5f;s.compAutoMakeup=p.pre("compAutoMakeup")>.5f;s.compSoftKnee=p.pre("compSoftKnee")>.5f;s.compHighRatio=p.pre("compHighRatio")>.5f;s.page=p.rackPage();s.dragging=dragging;s.order=p.order();
  auto coeff=p.coeffs();std::copy_n(coeff.begin(),6,s.eq.coeffs.begin());std::copy_n(coeff.begin()+6,6,s.eq.extraPre.begin());s.eq.enabled=p.enabled();s.eq.sr=p.sampleRate();s.eq.preFiltersActive=p.pre("preOn")>.5f&&(p.pre("preLCOn")>.5f||p.pre("preHCOn")>.5f);
  for(int i=0;i<4;++i)s.eq.bands[i]=p.band(i);
  for(int m=0;m<ddstrip::Count;++m){auto& dest=s.modules[m];const auto& info=stripui::info[m];dest.name=info.name;dest.colour=info.colour;dest.enabled=p.pre(info.enabled)>.5f;dest.gr=p.gr(m);dest.count=info.count;
@@ -436,7 +439,7 @@ Steinberg::TPtrInt Embedded::dispatch(int m,Steinberg::TPtrInt a,Steinberg::TPtr
    return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;
   }
   const auto& info=stripui::info[page];
-  if(page==ddstrip::Comp&&(slot==3||slot==5)&&l.autoButton(slot).contains(x,y)){if(!dbl){auto* p=owner.params.getParameter(slot==3?"compAutoRelease":"compAutoMakeup");p->beginChangeGesture();p->setValueNotifyingHost(p->getValue()>.5f?0.f:1.f);p->endChangeGesture();}return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
+  if(page==ddstrip::Comp&&(slot==1||slot==3||slot==4||slot==5)&&l.autoButton(slot).contains(x,y)){if(!dbl){auto* p=owner.params.getParameter(slot==1?"compHighRatio":slot==3?"compAutoRelease":slot==4?"compSoftKnee":"compAutoMakeup");p->beginChangeGesture();p->setValueNotifyingHost(p->getValue()>.5f?0.f:1.f);p->endChangeGesture();}return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
   if(slot<info.count){auto* p=owner.params.getParameter(info.specs[slot].id);if(p){if(dbl){endInteraction();p->beginChangeGesture();p->setValueNotifyingHost(p->getDefaultValue());p->endChangeGesture();}else{adjusting=p;startValue=p->getValue();p->beginChangeGesture();}}return REAPER_FXEMBED_RETNOTIFY_INVALIDATE;}
   return 0;
  }

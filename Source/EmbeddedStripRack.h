@@ -37,8 +37,8 @@ struct Layout{
  static int gripWidth(int w){return w>=35?9:5;}
 };
 struct Parameter{const char* label="";const char* unit="";float value=0,normal=0;bool integer=false;};
-struct Module{const char* name="";Pixel colour=0xff808080;bool enabled=false;float gr=0;int count=0;std::array<Parameter,6> params{};};
-struct Snapshot{ddstrip::Order order=ddstrip::defaultOrder;std::array<Module,ddstrip::Count> modules{};ceq_embed::Snapshot eq{};int page=ddstrip::Comp;int dragging=-1;bool compExternal=false,compAutoRelease=false,compAutoMakeup=false;};
+struct Module{const char* name="";Pixel colour=0xff808080;bool enabled=false;float gr=0;int count=0;std::array<Parameter,9> params{};};
+struct Snapshot{ddstrip::Order order=ddstrip::defaultOrder;std::array<Module,ddstrip::Count> modules{};ceq_embed::Snapshot eq{};int page=ddstrip::Comp;int dragging=-1;bool compExternal=false,compAutoRelease=false,compAutoMakeup=false,compSoftKnee=true,compHighRatio=false;};
 inline Pixel shade(Pixel c,float t){return rgba(int(((c>>16)&255)*t),int(((c>>8)&255)*t),int((c&255)*t));}
 inline void fill(Bitmap b,Rect r,Pixel c){int x0=std::max(0,r.x),x1=std::min(b.width,r.x+r.w),y0=std::max(0,r.y),y1=std::min(b.height,r.y+r.h);if(x1<=x0||y1<=y0)return;for(int y=y0;y<y1;++y)std::fill_n(b.row(y)+x0,x1-x0,c);}
 inline void frame(Bitmap b,Rect r,Pixel c){if(r.w<1||r.h<1)return;line(b,r.x,r.y,r.x+r.w-1,r.y,c);line(b,r.x,r.y+r.h-1,r.x+r.w-1,r.y+r.h-1,c);line(b,r.x,r.y,r.x,r.y+r.h-1,c);line(b,r.x+r.w-1,r.y,r.x+r.w-1,r.y+r.h-1,c);}
@@ -95,7 +95,7 @@ inline bool paint(Bitmap b,const Snapshot& s){
   else text(b,{lamp,title.y,std::max(0,right-lamp),title.h},m.name,ink,true);
   if(showGR&&m.enabled&&title.h>=7){int bw=std::max(0,right-lamp-2);fill(b,{lamp,title.y+title.h-2,int(bw*std::clamp(m.gr/30.f,0.f,1.f)),1},m.colour);}
   if(comp){fill(b,sc,s.compExternal?shade(m.colour,.65f):rgba(37,45,51));frame(b,sc,s.compExternal?m.colour:edge);text(b,sc,"SC",s.compExternal?ink:muted,true);}
-  for(int i=0;i<m.count;++i){auto r=l.row(i);if(r.h<=0)continue;if(comp&&(i==3||i==5))r.w=l.autoButton(i).x;const auto& p=m.params[i];fill(b,r,rgba(28,34,38));frame(b,r,edge);
+  for(int i=0;i<m.count;++i){auto r=l.row(i);if(r.h<=0)continue;if(comp&&(i==1||i==3||i==4||i==5))r.w=l.autoButton(i).x;const auto& p=m.params[i];fill(b,r,rgba(28,34,38));frame(b,r,edge);
    int bw=std::max(0,r.w-2);if(r.h>=3)fill(b,{1,r.y+r.h-2,int(bw*std::clamp(p.normal,0.f,1.f)),1},shade(m.colour,.8f));
    char buf[32]{};valueText(buf,sizeof(buf),p,r.w>=75);
    if(r.w>=90){int mid=r.w/2;text(b,{3,r.y,mid-4,std::max(0,r.h-2)},p.label,muted);text(b,{mid,r.y,r.w-mid-3,std::max(0,r.h-2)},buf,ink,false,true);}
@@ -104,7 +104,7 @@ inline bool paint(Bitmap b,const Snapshot& s){
    else{text(b,{2,r.y,r.w-4,std::max(0,r.h-1)},buf,ink,true);}
   }
 
- if(page==ddstrip::Comp){for(int i:{3,5}){auto ar=l.autoButton(i);bool on=i==3?s.compAutoRelease:s.compAutoMakeup;fill(b,ar,on?shade(m.colour,.65f):rgba(37,45,51));frame(b,ar,on?m.colour:edge);text(b,ar,"A",on?ink:muted,true);}}
+ if(page==ddstrip::Comp){for(int i:{1,3,4,5}){auto ar=l.autoButton(i);bool on=i==1?s.compHighRatio:i==3?s.compAutoRelease:i==4?s.compSoftKnee:s.compAutoMakeup;fill(b,ar,on?shade(m.colour,.65f):rgba(37,45,51));frame(b,ar,on?m.colour:edge);text(b,ar,i==1?"HI":i==4?"S":"A",on?ink:muted,true);}}
   return true;
  }
  fill(b,title,rgba(48,57,63));frame(b,title,edge);text(b,title,"PRE > ORDER",ink,true);

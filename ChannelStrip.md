@@ -43,3 +43,6 @@ Latency is derived solely from limiter enable. Existing manual zeroLatency prope
 
 ## Compressor AUTO controls
 Release now spans 1–2000 ms (0.1 ms steps), retaining the previous maximum. Auto Release uses a 5/350 ms adaptive release blend controlled by recent compression demand; manual release is ignored while AUTO is enabled. Auto Makeup adds half the static gain reduction at 0 dBFS to the manual makeup offset. Both default off and are appended parameters. These are independent designs, not measured Nuendo equivalents. Release normalized automation may change because its range changed.
+
+## Compressor parameter parity
+Added Hold (0–5000 ms), Analysis (0–100% peak / smoothed linked peak-square RMS-style blend, 10 ms time constant), DryMix (0–100%), Soft Knee switch (uses retained knee width when on), and High Ratio (20:1 override). All added IDs are appended; defaults preserve previous processing. Dry mix is post-makeup parallel blend; gain reduction meter still reports wet compression. No additional meters, no Live switch, no compressor lookahead. The algorithms and ranges are independent design choices, not measured Steinberg equivalents. Both plugin editors expose the controls; ReaNuage dedicated mappings are separate.
