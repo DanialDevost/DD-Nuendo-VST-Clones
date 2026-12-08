@@ -31,13 +31,14 @@ struct Layout{
  Rect detailTitle()const{return {0,header,w,detailHead};}
  Rect sidechainButton()const{int sw=std::min(22,std::max(0,w-lampWidth(w)-4));return {w-sw,header,sw,detailHead};}
  Rect row(int i)const{int y=top+(h-top)*i/count,y2=top+(h-top)*(i+1)/count;return {0,y,w,y2-y};}
+ Rect autoButton(int i)const{auto r=row(i);int sw=std::min(20,w/3);return {w-sw,r.y,sw,r.h};}
  int slot(int x,int y)const{for(int i=0;i<count;++i)if(row(i).contains(x,y))return i;return -1;}
  static int lampWidth(int w){return std::min(13,std::max(5,w/5));}
  static int gripWidth(int w){return w>=35?9:5;}
 };
 struct Parameter{const char* label="";const char* unit="";float value=0,normal=0;bool integer=false;};
 struct Module{const char* name="";Pixel colour=0xff808080;bool enabled=false;float gr=0;int count=0;std::array<Parameter,6> params{};};
-struct Snapshot{ddstrip::Order order=ddstrip::defaultOrder;std::array<Module,ddstrip::Count> modules{};ceq_embed::Snapshot eq{};int page=ddstrip::Comp;int dragging=-1;bool compExternal=false;};
+struct Snapshot{ddstrip::Order order=ddstrip::defaultOrder;std::array<Module,ddstrip::Count> modules{};ceq_embed::Snapshot eq{};int page=ddstrip::Comp;int dragging=-1;bool compExternal=false,compAutoRelease=false,compAutoMakeup=false;};
 inline Pixel shade(Pixel c,float t){return rgba(int(((c>>16)&255)*t),int(((c>>8)&255)*t),int((c&255)*t));}
 inline void fill(Bitmap b,Rect r,Pixel c){int x0=std::max(0,r.x),x1=std::min(b.width,r.x+r.w),y0=std::max(0,r.y),y1=std::min(b.height,r.y+r.h);if(x1<=x0||y1<=y0)return;for(int y=y0;y<y1;++y)std::fill_n(b.row(y)+x0,x1-x0,c);}
 inline void frame(Bitmap b,Rect r,Pixel c){if(r.w<1||r.h<1)return;line(b,r.x,r.y,r.x+r.w-1,r.y,c);line(b,r.x,r.y+r.h-1,r.x+r.w-1,r.y+r.h-1,c);line(b,r.x,r.y,r.x,r.y+r.h-1,c);line(b,r.x+r.w-1,r.y,r.x+r.w-1,r.y+r.h-1,c);}
@@ -113,5 +114,6 @@ inline bool paint(Bitmap b,const Snapshot& s){
   if(m.enabled&&m.gr>0&&r.h>=6){int width=std::max(0,r.w-lamp-grip-3);fill(b,{lamp+1,r.y+r.h-2,int(width*std::clamp(m.gr/30.f,0.f,1.f)),1},m.colour);}
  }
  return true;
+ if(page==ddstrip::Comp){for(int i:{3,5}){auto ar=l.autoButton(i);bool on=i==3?s.compAutoRelease:s.compAutoMakeup;fill(b,ar,on?shade(m.colour,.65f):rgba(37,45,51));frame(b,ar,on?m.colour:edge);text(b,ar,"A",on?ink:muted,true);}}
 }
 }

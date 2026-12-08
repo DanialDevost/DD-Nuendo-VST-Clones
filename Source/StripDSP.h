@@ -150,7 +150,7 @@ struct CompCurve {
  }
 };
 struct Settings{
- bool gate=false,comp=false,tools=false,sat=false,limit=false,compExternal=false;
+ bool gate=false,comp=false,tools=false,sat=false,limit=false,compExternal=false,compAutoRelease=false,compAutoMakeup=false;
  double gateThreshold=-45,gateRange=60,gateAttack=2,gateHold=50,gateRelease=150;
  double compThreshold=-18,compRatio=4,compAttack=10,compRelease=100,compKnee=6,compMakeup=0;
  double deFreq=6500,deThreshold=-25,deRange=12,deAttack=1,deRelease=60;
@@ -260,7 +260,7 @@ public:
 inline bool limiterBeforeComp(const Order& path){for(int m:path){if(m==Limit)return true;if(m==Comp)return false;}return false;}
 class Engine {
  double sr=48000;Settings p{};bool configured=false;
- double gateGain=1,compGain=1,deGain=1;
+ double gateGain=1,compGain=1,deGain=1,compHistory=0.,autoFast=0.,autoSlow=0.,historyAttack=0.,historyRelease=0.;
  bool gateOpen=true;int hold=0;
  double gateAtk=1,gateRel=1,gateFloor=1,gateThresh=0,gateClose=0;
  double compAtk=1,compRel=1,makeup=1,deAtk=1,deRel=1,deThresh=0;CompCurve curve;
@@ -270,15 +270,16 @@ class Engine {
  Limiter limiter;
  std::array<double,Count> minGain{};
  void meterGain(int m,double v){minGain[m]=std::min(minGain[m],v);}
+ void advanceComp(double target){double rel=compRel;if(p.compAutoRelease){const double demand=1.-target;compHistory+=(demand-compHistory)*(demand>compHistory?historyAttack:historyRelease);const double weight=std::clamp(compHistory/.35,0.,1.);rel=autoFast+(autoSlow-autoFast)*weight;}compGain+=(target-compGain)*(target<compGain?compAtk:rel);}
 public:
- int prepare(double sampleRate,bool zero=false){configured=false;p={};sr=std::max(1000.,sampleRate);gateGain=compGain=deGain=1;gateOpen=true;hold=0;deState={};dcX={};dcY={};minGain.fill(1.);return limiter.prepare(sr,zero);}
+ int prepare(double sampleRate,bool zero=false){configured=false;p={};sr=std::max(1000.,sampleRate);gateGain=compGain=deGain=1;compHistory=0.;historyAttack=pole(80,sr);historyRelease=pole(300,sr);gateOpen=true;hold=0;deState={};dcX={};dcY={};minGain.fill(1.);return limiter.prepare(sr,zero);}
  void begin(const Settings& s){
-  if(!s.gate){gateGain=1;gateOpen=true;hold=0;}if(!s.comp)compGain=1;
+  if(!s.gate){gateGain=1;gateOpen=true;hold=0;}if(!s.comp){compGain=1;compHistory=0.;}else if(s.compAutoRelease!=p.compAutoRelease)compHistory=0.;
   if(!s.tools){deGain=1;if(p.tools)deState={};}if(!s.sat&&p.sat){dcX={};dcY={};}
   if(s.gate&&(!configured||!p.gate||s.gateAttack!=p.gateAttack||s.gateRelease!=p.gateRelease||s.gateRange!=p.gateRange||s.gateThreshold!=p.gateThreshold)){
    gateAtk=pole(s.gateAttack,sr);gateRel=pole(s.gateRelease,sr);gateFloor=lin(-s.gateRange);gateThresh=lin(s.gateThreshold);gateClose=lin(s.gateThreshold-3);}
-  if(s.comp&&(!configured||!p.comp||s.compAttack!=p.compAttack||s.compRelease!=p.compRelease||s.compMakeup!=p.compMakeup)){
-   compAtk=pole(s.compAttack,sr);compRel=pole(s.compRelease,sr);makeup=lin(s.compMakeup);}
+  if(s.comp&&(!configured||!p.comp||s.compAttack!=p.compAttack||s.compRelease!=p.compRelease||s.compMakeup!=p.compMakeup||s.compAutoMakeup!=p.compAutoMakeup||s.compThreshold!=p.compThreshold||s.compRatio!=p.compRatio||s.compKnee!=p.compKnee)){
+   compAtk=pole(s.compAttack,sr);compRel=pole(s.compRelease,sr);autoFast=pole(5.,sr);autoSlow=pole(350.,sr);makeup=lin(s.compMakeup+(s.compAutoMakeup?.5*compReduction(0.,s.compThreshold,s.compRatio,s.compKnee):0.));}
   if(s.comp&&(!configured||!p.comp||s.compThreshold!=p.compThreshold||s.compRatio!=p.compRatio||s.compKnee!=p.compKnee))curve.configure(s.compThreshold,s.compRatio,s.compKnee);
   if(s.tools&&(!configured||!p.tools||s.deAttack!=p.deAttack||s.deRelease!=p.deRelease||s.deThreshold!=p.deThreshold||s.deFreq!=p.deFreq)){
    deAtk=pole(s.deAttack,sr);deRel=pole(s.deRelease,sr);deThresh=lin(s.deThreshold);deHP=ceq::design({true,s.deFreq,0,.70710678,ceq::Type::HighPass},sr);}
@@ -298,7 +299,7 @@ public:
   if(!p.comp){compGain=1;return;}
   if(!p.compExternal)linkedPeaks(x,n,count,gains);
   for(int j=0;j<count;++j){const double detector=p.compExternal?(key?std::max(0.,key[j]):0.):double(gains[j]);
-   const double target=curve.gain(detector,fast);compGain+=(target-compGain)*(target<compGain?compAtk:compRel);gains[j]=T(compGain*makeup);meterGain(Comp,compGain);}
+   const double target=curve.gain(detector,fast);advanceComp(target);gains[j]=T(compGain*makeup);meterGain(Comp,compGain);}
   for(int ch=0;ch<n;++ch)multiplyBlock(x[ch],gains,count);
  }
  template<class T> void moduleBlock(int m,T* const* x,int n,int count){
@@ -315,7 +316,7 @@ public:
     if(!p.comp){compGain=1;break;}
     const double detector=p.compExternal?std::max(0.,externalPeak):peak(x,n);
     const double t=curve.gain(detector);
-    compGain+=(t-compGain)*(t<compGain?compAtk:compRel);
+    advanceComp(t);
     const double applied=compGain*makeup;for(int ch=0;ch<n;++ch)x[ch]*=applied;meterGain(Comp,compGain);break;}
    case Tools:{
     if(!p.tools){deGain=1;break;}

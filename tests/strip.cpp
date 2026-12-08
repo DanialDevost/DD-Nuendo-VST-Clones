@@ -134,7 +134,8 @@ static void testFilterPlan(){
  }
  check(plan.count==0&&plan.unity[4],"filter returns to idle fast path");
 }
-int main(){using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();testCompMath();testBlockDSP();testPhase2();testLatencySwitch();testLinkedPeak();
+static void testCompressorAuto(){using namespace ddstrip;Settings p;p.comp=true;p.compThreshold=-24;p.compRatio=4;p.compKnee=0;p.compAttack=.1;p.compAutoMakeup=true;Engine e;e.prepare(48000,true);e.begin(p);Frame x{};x[0]=.001;e.process(Comp,x,1);check(std::abs(x[0]-.001*lin(9))<1e-12,"auto makeup");p.compAutoMakeup=false;p.compAutoRelease=true;e.prepare(48000,true);e.begin(p);for(int i=0;i<4800;++i){x[0]=1.;e.process(Comp,x,1);}double previous=0.;for(int i=0;i<4800;++i){x[0]=.001;e.process(Comp,x,1);check(x[0]>=previous-1e-12,"auto release monotonic");previous=x[0];}check(previous>.0001&&previous<.001,"auto release recovers");}
+int main(){testCompressorAuto();using namespace ddstrip;testFilterPlan();testProcessingWidth();testActivePath();testCompMath();testBlockDSP();testPhase2();testLatencySwitch();testLinkedPeak();
  for(int a=0;a<Count;++a)for(int b=0;b<Count;++b){auto o=move(defaultOrder,a,b);check(o[b]==defaultOrder[a],"move");check(unpack(pack(o))==o,"order round-trip");}
  check(unpack(0)==defaultOrder,"invalid order fallback");
  check(!limiterBeforeComp(defaultOrder),"default key undelayed");check(limiterBeforeComp(move(defaultOrder,5,0)),"limiter before compressor key alignment");
