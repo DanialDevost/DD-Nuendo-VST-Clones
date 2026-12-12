@@ -63,3 +63,11 @@ target_sources(ChannelStripStereo PRIVATE Source/ChannelStrip.cpp)
 target_include_directories(ChannelStripStereo PRIVATE "${JUCE_ROOT}/examples/Plugins")
 target_compile_definitions(ChannelStripStereo PUBLIC DDSTRIP_STEREO_ONLY=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(ChannelStripStereo PRIVATE juce::juce_audio_utils juce::juce_audio_processors_headless PUBLIC juce::juce_recommended_config_flags)
+
+# Dedicated PRE processor
+juce_add_plugin(ChannelPre COMPANY_NAME "Independent Audio Tools" BUNDLE_ID "org.independentaudio.channelpre" PLUGIN_MANUFACTURER_CODE IaTl PLUGIN_CODE ChPr FORMATS VST3 PRODUCT_NAME "Channel Pre" IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE IS_MIDI_EFFECT FALSE COPY_PLUGIN_AFTER_BUILD FALSE)
+juce_generate_juce_header(ChannelPre)
+target_sources(ChannelPre PRIVATE Source/ChannelPre.cpp)
+target_include_directories(ChannelPre PRIVATE "${JUCE_ROOT}/examples/Plugins")
+target_compile_definitions(ChannelPre PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(ChannelPre PRIVATE juce::juce_audio_utils juce::juce_audio_processors_headless PUBLIC juce::juce_recommended_config_flags)

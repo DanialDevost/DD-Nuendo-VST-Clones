@@ -1,5 +1,5 @@
 #include <JuceHeader.h>
-#include "EQCore.h"
+#include "StandaloneDSP.h"
 #include "EmbeddedPainter.h"
 #include <pluginterfaces/base/funknown.h>
 #include <pluginterfaces/base/ftypes.h>
@@ -41,34 +41,26 @@ public:
  l.add(std::make_unique<AudioParameterFloat>(ParameterID{id(i,"db"),1},n+" Gain",NormalisableRange<float>(-24,24,.1f),0.f));
  l.add(std::make_unique<AudioParameterFloat>(ParameterID{id(i,"q"),1},n+" Q",NormalisableRange<float>(.1f,10.f,.01f,.45f),.707f));
  if(i==0||i==3)l.add(std::make_unique<AudioParameterChoice>(ParameterID{id(i,"type"),1},n+" Type",i==0?StringArray{"Bell","Low Shelf","Low Cut"}:StringArray{"Bell","High Shelf","High Cut"},0));}
- // PRE parameters are appended to preserve the existing EQ automation IDs.
- l.add(std::make_unique<AudioParameterBool>(ParameterID{"preOn",1},"Pre Enabled",true));
- l.add(std::make_unique<AudioParameterBool>(ParameterID{"preHCOn",1},"Pre High Cut Enabled",false));
- l.add(std::make_unique<AudioParameterBool>(ParameterID{"preLCOn",1},"Pre Low Cut Enabled",false));
- NormalisableRange<float> pf(20.f,20000.f,.1f);pf.setSkewForCentre(632.4555f);
- l.add(std::make_unique<AudioParameterFloat>(ParameterID{"preHC",1},"Pre High Cut",pf,20000.f));
- l.add(std::make_unique<AudioParameterFloat>(ParameterID{"preLC",1},"Pre Low Cut",pf,20.f));
- l.add(std::make_unique<AudioParameterFloat>(ParameterID{"preGain",1},"Pre Gain",NormalisableRange<float>(-24.f,24.f,.1f),0.f));
- l.add(std::make_unique<AudioParameterBool>(ParameterID{"prePhase",1},"Pre Polarity Invert",false));
  return l;}
  AudioProcessorValueTreeState params{*this,nullptr,"ChannelEQState",layout()};
  EQ():AudioProcessor(BusesProperties().withInput("Input",AudioChannelSet::stereo(),true).withOutput("Output",AudioChannelSet::stereo(),true)),embed(*this){global=params.getRawParameterValue("eqOn");for(int i=0;i<4;++i){on[i]=params.getRawParameterValue(id(i,"on"));hz[i]=params.getRawParameterValue(id(i,"hz"));db[i]=params.getRawParameterValue(id(i,"db"));q[i]=params.getRawParameterValue(id(i,"q"));type[i]=(i==0||i==3)?params.getRawParameterValue(id(i,"type")):nullptr;}}
  ceq::Band band(int i) const {int t=type[i]?int(type[i]->load()):0;return {on[i]->load()>.5f,hz[i]->load(),db[i]->load(),q[i]->load(),t==0?ceq::Type::Bell:t==1?(i==0?ceq::Type::LowShelf:ceq::Type::HighShelf):(i==0?ceq::Type::HighPass:ceq::Type::LowPass)};}
  bool enabled()const{return global->load()>.5f;}
  double sampleRate() const{return sr.load();}
- float pre(const char* key)const{return params.getRawParameterValue(key)->load();}
- std::array<ceq::Coeff,6> coeffs()const{std::array<ceq::Coeff,6> c{};if(pre("preOn")>.5f){c[0]=ceq::design({pre("preLCOn")>.5f,pre("preLC"),0,.70710678,ceq::Type::HighPass},sampleRate());c[1]=ceq::design({pre("preHCOn")>.5f,pre("preHC"),0,.70710678,ceq::Type::LowPass},sampleRate());}if(enabled())for(int i=0;i<4;++i)c[i+2]=ceq::design(band(i),sampleRate());return c;}
- double preTarget()const{return pre("preOn")>.5f?std::pow(10.,pre("preGain")/20.)*(pre("prePhase")>.5f?-1.:1.):1.;}
+ using Key=std::array<float,21>;
+ Key key()const{Key k{};k[0]=enabled()?1.f:0.f;for(int i=0;i<4;++i){int j=1+i*5;k[j]=on[i]->load();k[j+1]=hz[i]->load();k[j+2]=db[i]->load();k[j+3]=q[i]->load();k[j+4]=type[i]?type[i]->load():0.f;}return k;}
+ std::array<ceq::Coeff,12> design(const Key& k)const{std::array<ceq::Coeff,12> c{};if(k[0]>.5f)for(int i=0;i<4;++i){int j=1+i*5,t=int(k[j+4]);c[i]=ceq::design({k[j]>.5f,k[j+1],k[j+2],k[j+3],t==0?ceq::Type::Bell:t==1?(i==0?ceq::Type::LowShelf:ceq::Type::HighShelf):(i==0?ceq::Type::HighPass:ceq::Type::LowPass)},sampleRate());}return c;}
+ std::array<ceq::Coeff,12> coeffs()const{return design(key());}
  RangedAudioParameter* param(int i,const char* s){return params.getParameter(id(i,s));}
  void set(int i,const char* s,float v){auto* p=param(i,s);if(p)p->setValueNotifyingHost(p->convertTo0to1(v));}
  void gesture(int i,bool start){if(i<0)return;for(auto s:{"hz","db"}){auto* p=param(i,s);if(start)p->beginChangeGesture();else p->endChangeGesture();}}
  void toggle(int i){auto* p=param(i,"on");p->beginChangeGesture();p->setValueNotifyingHost(p->getValue()>.5f?0.f:1.f);p->endChangeGesture();}
  void move(int i,float x,float y){set(i,"hz",float(ceq::xToHz(x)));auto t=band(i).type;if(t!=ceq::Type::HighPass&&t!=ceq::Type::LowPass)set(i,"db",jlimit(-24.f,24.f,(.5f-y)*48.f));}
- void prepareToPlay(double s,int)override{sr.store(s);current=coeffs();state={};preLevel=preTarget();}
+ void prepareToPlay(double s,int)override{sr.store(s);cached=key();engine.prepare(s,design(cached),1.);}
  void releaseResources()override{}
  bool isBusesLayoutSupported(const BusesLayout& l)const override{return l.getMainInputChannelSet()==l.getMainOutputChannelSet()&&l.getMainInputChannelSet().size()>=1&&l.getMainInputChannelSet().size()<=16;}
  bool supportsDoublePrecisionProcessing()const override{return true;}
- template<class T> void run(AudioBuffer<T>& b){ScopedNoDenormals no;auto target=coeffs();const auto gain=preTarget();double a=1.-std::exp(-1./(.005*sampleRate()));auto p=b.getArrayOfWritePointers();int n=std::min(16,b.getNumChannels());for(int j=0;j<b.getNumSamples();++j){preLevel+=(gain-preLevel)*a;for(int i=0;i<6;++i)ceq::approach(current[i],target[i],a);for(int ch=0;ch<n;++ch){double x=p[ch][j]*preLevel;for(int i=0;i<6;++i)x=state[i][ch].tick(x,current[i]);p[ch][j]=T(x);}}}
+ template<class T> void run(AudioBuffer<T>& b){ScopedNoDenormals no;auto k=key();if(k!=cached){cached=k;engine.set(design(k),1.);}engine.run(b.getArrayOfWritePointers(),std::min(16,b.getNumChannels()),b.getNumSamples());}
  void processBlock(AudioBuffer<float>& b,MidiBuffer&)override{run(b);}void processBlock(AudioBuffer<double>& b,MidiBuffer&)override{run(b);}
  const String getName()const override{return "Channel EQ";}bool acceptsMidi()const override{return false;}bool producesMidi()const override{return false;}bool isMidiEffect()const override{return false;}double getTailLengthSeconds()const override{return .5;}
  int getNumPrograms()override{return 1;}int getCurrentProgram()override{return 0;}void setCurrentProgram(int)override{}const String getProgramName(int)override{return "Default";}void changeProgramName(int,const String&)override{}
@@ -76,7 +68,7 @@ public:
  VST3ClientExtensions* getVST3ClientExtensions()override{return &embed;}
  void getStateInformation(MemoryBlock& b)override{if(auto x=params.copyState().createXml())copyXmlToBinary(*x,b);}void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n);x&&x->hasTagName(params.state.getType()))params.replaceState(ValueTree::fromXml(*x));}
 private:
- std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};double preLevel=1.;std::array<ceq::Coeff,6> current{};std::array<std::array<ceq::State,16>,6> state{};Embedded embed;
+ std::atomic<float>* global=nullptr;std::array<std::atomic<float>*,4>on{},hz{},db{},q{},type{};std::atomic<double> sr{48000};Key cached{};ddstandalone::Engine<4> engine;Embedded embed;
 };
 // Original vector artwork inspired by the N8 Channel Settings reference.
 static const Colour panel(52,57,63), graphBG(17,21,24), ink(187,197,205), accent(62,126,49), muted(103,118,128), yellow(224,212,95);
@@ -114,29 +106,27 @@ public:
 };
 class Editor final:public AudioProcessorEditor,private Timer {
  using SA=AudioProcessorValueTreeState::SliderAttachment;using BA=AudioProcessorValueTreeState::ButtonAttachment;using CA=AudioProcessorValueTreeState::ComboBoxAttachment;
- EQ& p;ChannelLook lf;Graph graph;ToggleButton master{""},preOn{"PRE"},hcOn{"HC"},lcOn{"LC"},phase{"Phase 0°"};std::array<Slider,3> preSlider;std::array<std::unique_ptr<SA>,3> preA;std::array<std::unique_ptr<BA>,5> buttons;
+ EQ& p;ChannelLook lf;Graph graph;ToggleButton master{""};std::unique_ptr<BA> masterA;
  struct Controls{ToggleButton on;ComboBox type;std::array<Slider,3> slider;std::array<std::unique_ptr<SA>,3> a;std::unique_ptr<BA> b;std::unique_ptr<CA> c;};std::array<Controls,4> controls;
  void slider(Slider& s,const String& name,const String& suffix,double reset){s.setName(name);s.setSliderStyle(Slider::LinearHorizontal);s.setTextBoxStyle(Slider::NoTextBox,false,0,0);s.setSliderSnapsToMousePosition(false);s.setVelocityBasedMode(false);s.setMouseDragSensitivity(220);s.setTextValueSuffix(suffix);s.setNumDecimalPlacesToDisplay(name=="Frequency"?0:name=="Q"?2:1);s.setDoubleClickReturnValue(true,reset);s.setTooltip(name+" — drag or scroll; double-click to reset");addAndMakeVisible(s);}
 public:explicit Editor(EQ& x):AudioProcessorEditor(x),p(x),graph(x){
  lf.setColour(ComboBox::textColourId,ink);lf.setColour(PopupMenu::backgroundColourId,panel);lf.setColour(PopupMenu::textColourId,ink);lf.setColour(PopupMenu::highlightedBackgroundColourId,Colour(59,83,56));setLookAndFeel(&lf);addAndMakeVisible(graph);
- std::array<ToggleButton*,5> b{{&master,&preOn,&hcOn,&lcOn,&phase}};const char* bid[]={"eqOn","preOn","preHCOn","preLCOn","prePhase"};for(int i=0;i<5;++i){addAndMakeVisible(*b[i]);buttons[i]=std::make_unique<BA>(p.params,bid[i],*b[i]);}preOn.setName("lamp");master.setTooltip("Global EQ bypass");master.setName("lamp");phase.setTooltip("Invert input polarity");
- const char* pid[]={"preHC","preLC","preGain"};for(int i=0;i<3;++i){slider(preSlider[i],i<2?"Frequency":"Gain",i<2?" Hz":" dB",i==0?20000:i==1?20:0);preA[i]=std::make_unique<SA>(p.params,pid[i],preSlider[i]);}
+ addAndMakeVisible(master);masterA=std::make_unique<BA>(p.params,"eqOn",master);master.setTooltip("Global EQ bypass");master.setName("lamp");
  const char* names[]={"1  LO","2  LMF","3  HMF","4  HI"};const char* ids[]={"db","hz","q"};for(int i=0;i<4;++i){auto& c=controls[i];c.on.setButtonText(names[i]);addAndMakeVisible(c.on);c.b=std::make_unique<BA>(p.params,EQ::id(i,"on"),c.on);
  if(i==0||i==3){c.type.addItemList(i==0?StringArray{"Bell","Shelf","Cut"}:StringArray{"Bell","Shelf","Cut"},1);c.c=std::make_unique<CA>(p.params,EQ::id(i,"type"),c.type);}else{c.type.addItem("Bell",1);c.type.setSelectedId(1);c.type.setEnabled(false);}addAndMakeVisible(c.type);for(int j=0;j<3;++j){auto& s=c.slider[j];slider(s,j==0?"Gain":j==1?"Frequency":"Q",j==0?" dB":j==1?" Hz":"",j==0?0:j==1?std::array<double,4>{100,500,2000,10000}[i]:.707);c.a[j]=std::make_unique<SA>(p.params,EQ::id(i,ids[j]),s);}}
- setSize(690,385);startTimerHz(15);}
+ setSize(550,385);startTimerHz(15);}
  ~Editor()override{stopTimer();setLookAndFeel(nullptr);}
- void timerCallback()override{phase.setButtonText(phase.getToggleState()?"Phase 180°":"Phase 0°");bool pre=preOn.getToggleState();hcOn.setEnabled(pre);lcOn.setEnabled(pre);phase.setEnabled(pre);for(int j=0;j<3;++j)preSlider[j].setEnabled(pre);for(int i=0;i<4;++i){auto type=p.band(i).type;controls[i].slider[0].setEnabled(type!=ceq::Type::HighPass&&type!=ceq::Type::LowPass);}}
- void resized()override{graph.setBounds(7,6,getWidth()-14,258);master.setBounds(getWidth()-26,5,21,19);int x=10;preOn.setBounds(x,270,116,22);hcOn.setBounds(x+3,294,35,22);lcOn.setBounds(x+3,318,35,22);preSlider[0].setBounds(x+39,294,84,22);preSlider[1].setBounds(x+39,318,84,22);preSlider[2].setBounds(x+39,342,84,20);phase.setBounds(x+3,363,120,17);
- for(int i=0;i<4;++i){x=145+i*134;auto& c=controls[i];c.on.setBounds(x,270,73,22);c.type.setBounds(x+74,272,53,18);for(int j=0;j<3;++j)c.slider[j].setBounds(x+4,294+j*26,120,24);}}
- void paint(Graphics& g)override{g.fillAll(panel);g.setColour(Colour(83,93,100));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.f),4,1.2f);for(int i=0;i<5;++i){int x=i==0?7:142+(i-1)*134;g.setColour(Colour(45,54,60));g.fillRoundedRectangle(float(x),267,131,114,2);g.setColour(Colour(75,87,94));g.drawRoundedRectangle(float(x),267,131,114,2,.8f);}g.setColour(ink);g.setFont(11.f);g.drawText("Gain",13,342,33,20,Justification::centredLeft);}
+ void timerCallback()override{for(int i=0;i<4;++i){auto type=p.band(i).type;controls[i].slider[0].setEnabled(type!=ceq::Type::HighPass&&type!=ceq::Type::LowPass);}}
+ void resized()override{graph.setBounds(7,6,getWidth()-14,258);master.setBounds(getWidth()-26,5,21,19);for(int i=0;i<4;++i){int x=10+i*134;auto& c=controls[i];c.on.setBounds(x,270,73,22);c.type.setBounds(x+74,272,53,18);for(int j=0;j<3;++j)c.slider[j].setBounds(x+4,294+j*26,120,24);}}
+ void paint(Graphics& g)override{g.fillAll(panel);g.setColour(Colour(83,93,100));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.f),4,1.2f);for(int i=0;i<4;++i){int x=7+i*134;g.setColour(Colour(45,54,60));g.fillRoundedRectangle(float(x),267,131,114,2);g.setColour(Colour(75,87,94));g.drawRoundedRectangle(float(x),267,131,114,2,.8f);}}
 };
 AudioProcessorEditor* EQ::createEditor(){return new Editor(*this);}
 Steinberg::TPtrInt Embedded::dispatch(int m,Steinberg::TPtrInt a,Steinberg::TPtrInt b){switch(m){case REAPER_FXEMBED_WM_IS_SUPPORTED:return 1;case REAPER_FXEMBED_WM_GETMINMAXINFO:{auto* h=reinterpret_cast<reaper::REAPER_FXEMBED_SizeHints*>(b);if(!h)return 0;h->preferred_aspect=1<<16;h->minimum_aspect=1<<15;h->min_width=24;h->min_height=18;h->max_width=2048;h->max_height=900;return 1;}case REAPER_FXEMBED_WM_CREATE:return 1;case REAPER_FXEMBED_WM_DESTROY:owner.gesture(selected,false);selected=-1;return 0;case REAPER_FXEMBED_WM_PAINT:{
  auto* h=reinterpret_cast<reaper::REAPER_FXEMBED_IBitmap*>(a);
  if(!h)return 0;
  ceq_embed::Snapshot snap;
- snap.coeffs=owner.coeffs();snap.enabled=owner.enabled();snap.sr=owner.sampleRate();
- snap.preFiltersActive=owner.pre("preOn")>.5f&&(owner.pre("preLCOn")>.5f||owner.pre("preHCOn")>.5f);
+ auto c=owner.coeffs();std::copy_n(c.begin(),6,snap.coeffs.begin());snap.enabled=owner.enabled();snap.sr=owner.sampleRate();
+
  for(int i=0;i<4;++i)snap.bands[i]=owner.band(i);
  const ceq_embed::Bitmap bmp{h->getBits(),h->getWidth(),h->getHeight(),h->getRowSpan(),h->isFlipped()};
  return ceq_embed::paint(bmp,snap)?1:0;}

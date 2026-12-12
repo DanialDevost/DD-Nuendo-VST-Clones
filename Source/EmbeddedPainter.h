@@ -14,7 +14,7 @@ struct Bitmap {
  Pixel* row(int y)const noexcept{return data+std::ptrdiff_t(flipped?height-1-y:y)*stride;}
  void put(int x,int y,Pixel c)const noexcept{if(x>=0&&x<width&&y>=0&&y<height)row(y)[x]=c;}
 };
-struct Snapshot {std::array<ceq::Coeff,6> coeffs{};std::array<ceq::Coeff,6> extraPre{};std::array<ceq::Band,4> bands{};double sr=48000.;bool enabled=true;bool preFiltersActive=false;};
+struct Snapshot {std::array<ceq::Coeff,6> coeffs{};std::array<ceq::Coeff,6> extraPre{};std::array<ceq::Band,4> bands{};double sr=48000.;bool enabled=true;bool preFiltersActive=false;bool showBandNodes=true;};
 struct Plot {int left,top,right,bottom;};
 inline Plot plot(int w,int h)noexcept{int m=std::min(3,std::min(w,h)/10);return {m,m,w-1-m,h-1-m};}
 inline int fx(double hz,Plot r)noexcept{return r.left+int(std::lround((r.right-r.left)*ceq::hzToX(hz)));}
@@ -51,7 +51,7 @@ inline bool paint(Bitmap b,const Snapshot& s)noexcept{
   int y=gy(std::isfinite(db)?db:0.,r);
   if(x==r.left)b.put(x,y,curve);else line(b,x-1,last,x,y,curve);last=y;
  }
- if(b.width>=32&&b.height>=20)for(auto band:s.bands){
+ if(s.showBandNodes&&b.width>=32&&b.height>=20)for(auto band:s.bands){
   int x=fx(band.hz,r),y=gy(band.type==ceq::Type::HighPass||band.type==ceq::Type::LowPass?0.:band.db,r);
   auto c=band.enabled&&s.enabled?rgba(155,193,137):rgba(86,99,108);
   for(int dy=-2;dy<=2;++dy)for(int dx=-2;dx<=2;++dx)if(dx*dx+dy*dy<=4)b.put(x+dx,y+dy,c);
