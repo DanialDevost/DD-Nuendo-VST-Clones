@@ -107,7 +107,7 @@ public:
    auto* p=new RemoteParam(id,name,n,def,std::move(read),std::move(write),std::move(display));addParameter(p);remote.push_back(p);
   };
   auto boolParam=[&](String id,String name,std::atomic<bool>& a){
-   auto* ptr=&a;add(id,name,2,0,[ptr]{return ptr->load()?1.f:0.f;},[ptr](float v){ptr->store(v>=.5f);},[](float v){return v>=.5f?"On":"Off";});
+   auto* ptr=&a;add(id,name,2,a.load()?1.f:0.f,[ptr]{return ptr->load()?1.f:0.f;},[ptr](float v){ptr->store(v>=.5f);},[](float v){return v>=.5f?"On":"Off";});
   };
   auto choice=[&](String id,String name,int n,int def,std::function<int()> read,std::function<void(int)> write,std::function<String(int)> text){
    add(id,name,n,float(def)/float(n-1),[read,n]{return float(read())/float(n-1);},[write,n](float v){if(write)write(roundToInt(v*(n-1)));},[text,n](float v){return text(roundToInt(v*(n-1)));});
@@ -118,7 +118,7 @@ public:
    boolParam("cr_mute"+String(i),"CR "+String(names[i])+" Mute",muted[i]);
   }
   boolParam("cr_dim","CR Dim",dim);boolParam("cr_ref","CR Reference",reference);
-  add("cr_arm","CR Output Enable",2,0,[this]{return !diagnostic.load()?1.f:0.f;},[this](float v){if(!diagnostic.load()){if(v<.5f)muteAll();armed.store(true);}},[](float v){return v>=.5f?"Enabled":"Muted";});
+  add("cr_arm","CR Output Enable",2,1,[this]{return !diagnostic.load()?1.f:0.f;},[this](float v){if(!diagnostic.load()){if(v<.5f)muteAll();armed.store(true);}},[](float v){return v>=.5f?"Enabled":"Muted";});
   choice("cr_mix","CR Mix Source",7,0,[this]{return mainSource.load();},[this](int v){chooseMix(v);},[this](int v){return sourceName(v);});
   choice("cr_external","CR External Source",2,0,[this]{return external.load();},[this](int v){chooseExternal(v);},[this](int v){return sourceName(7+v);});
   choice("cr_ext_mode","CR External Active",2,0,[this]{return int(externalActive.load());},[this](int v){chooseExternalMode(v!=0);},[](int v){return v?"Ext":"Mix";});
@@ -339,8 +339,8 @@ public:
  }
  void processBlock(AudioBuffer<float>& b,MidiBuffer&)override{run(b,single);}
  void processBlock(AudioBuffer<double>& b,MidiBuffer&)override{run(b,dual);}
- void processBlockBypassed(AudioBuffer<float>& b,MidiBuffer&)override{armed.store(false);gains={};silenceOutputs(b);}
- void processBlockBypassed(AudioBuffer<double>& b,MidiBuffer&)override{armed.store(false);gains={};silenceOutputs(b);}
+ void processBlockBypassed(AudioBuffer<float>& b,MidiBuffer&)override{muteAll();armed.store(!diagnostic.load());gains={};silenceOutputs(b);}
+ void processBlockBypassed(AudioBuffer<double>& b,MidiBuffer&)override{muteAll();armed.store(!diagnostic.load());gains={};silenceOutputs(b);}
  void getStateInformation(MemoryBlock& dest)override{
   XmlElement xml("ControlRoomDiagnostic");
   xml.setAttribute("version",4);xml.setAttribute("mainCue",mainCue.load());xml.setAttribute("trim",double(trim.load()));
@@ -518,34 +518,59 @@ public:
  }
 };
 
+class RoomMeter final:public Component,private Timer {
+ ControlRoom& p;
+public:
+ explicit RoomMeter(ControlRoom& owner):p(owner){startTimerHz(25);}
+ void timerCallback()override{if(isShowing())repaint();}
+ void paint(Graphics& g)override{
+  g.fillAll(Colour(37,42,47));const int w=getWidth(),row=(getHeight()-12)/6;
+  const char* names[]={"Main","Phones","Cue 1","Cue 2","Cue 3","Cue 4"};
+  for(int d=0;d<6;++d){
+   const int y=6+d*row,mon=p.monitor.load(),first=d==0?cr::monitorOffsets[mon]:cr::destOffsets[d-1],n=d==0?cr::layouts[cr::monitorFormats[mon]].n:2;
+   g.setColour(Colour(88,95,101));g.fillRoundedRectangle(Rectangle<float>(6.f,float(y),float(w-12),21.f),3);g.setColour(Colours::white);g.setFont(12.f);
+   g.drawText(names[d],12,y,w-24,21,Justification::centredLeft);g.drawText(p.muted[d].load()?"MUTE":d==0?cr::formatNames[cr::monitorFormats[mon]]:"Stereo",12,y,w-24,21,Justification::centredRight);
+   const int bw=(w-43)/n,h=std::max(10,row-33);
+   g.setColour(Colour(7,10,13));g.fillRoundedRectangle(Rectangle<float>(6.f,float(y+24),float(w-12),float(h)),3);
+   for(int i=0;i<n;++i){auto r=Rectangle<int>(9+i*bw,y+26,std::max(1,bw-2),h-4);float db=Decibels::gainToDecibels(p.outputPeak[first+i].load(),-60.f);
+    g.setColour(Colour(19,25,29));g.fillRect(r);g.setGradientFill(ColourGradient(Colour(232,165,54),0,float(r.getY()),Colour(67,154,192),0,float(r.getBottom()),false));g.fillRect(r.removeFromBottom(roundToInt(r.getHeight()*jlimit(0.f,1.f,(db+60)/60))));
+   }
+   g.setColour(Colour(147,156,161));g.setFont(9.f);for(int db:{0,-12,-24,-40})g.drawText(String(-db),w-31,y+24+(-db)*h/60-4,22,9,Justification::centredRight);
+  }
+ }
+};
 class RoomEditor final:public AudioProcessorEditor {
  ControlRoom& p;
+ RoomLook look;
  Mixer mixer;
+ RoomMeter meter;
  Setup setup;
  Panel diagnostics;
- TextButton main{"CR"},config{"Setup"},diag{"Diagnostics"};
+ TextButton main{"CR"},meterTab{"Meter"},mainTab{"Main"},config{"Setup"},diag{"Diagnostics"};
  int page=0;
  void show(int v){
   p.talk.store(false);
   if((page==2)!=(v==2))p.setDiagnostic(v==2);
   page=v;
-  main.setToggleState(v==0,dontSendNotification);config.setToggleState(v==1,dontSendNotification);diag.setToggleState(v==2,dontSendNotification);
-  mixer.setVisible(v==0);setup.setVisible(v==1);diagnostics.setVisible(v==2);
+  main.setToggleState(v==0,dontSendNotification);meterTab.setToggleState(v==3,dontSendNotification);mainTab.setToggleState(v==0||v==3,dontSendNotification);config.setToggleState(v==1,dontSendNotification);diag.setToggleState(v==2,dontSendNotification);
+  mixer.setVisible(v==0);meter.setVisible(v==3);setup.setVisible(v==1);diagnostics.setVisible(v==2);
   if(v==0)mixer.refreshSources();
-  setSize(v==2?700:v==1?370:296,v==2?722:730);resized();
+  setSize(v==2?700:v==1?370:296,v==2?748:730);resized();
  }
 public:
- explicit RoomEditor(ControlRoom& owner):AudioProcessorEditor(owner),p(owner),mixer(owner),setup(owner),diagnostics(owner){
-  addAndMakeVisible(main);addAndMakeVisible(config);addAndMakeVisible(diag);addAndMakeVisible(mixer);addChildComponent(setup);addChildComponent(diagnostics);
+ explicit RoomEditor(ControlRoom& owner):AudioProcessorEditor(owner),p(owner),mixer(owner),meter(owner),setup(owner),diagnostics(owner){
+  setLookAndFeel(&look);
+  for(auto* b:{&main,&meterTab,&mainTab,&config,&diag}){b->setColour(TextButton::buttonColourId,Colour(79,88,95));b->setColour(TextButton::buttonOnColourId,Colour(139,153,163));b->setComponentID("rack");addAndMakeVisible(*b);}
+  addAndMakeVisible(mixer);addChildComponent(meter);addChildComponent(setup);addChildComponent(diagnostics);
   
-  main.onClick=[this]{show(0);};config.onClick=[this]{show(1);};diag.onClick=[this]{show(2);};
+  main.onClick=[this]{show(0);};mainTab.onClick=[this]{show(0);};meterTab.onClick=[this]{show(3);};config.onClick=[this]{show(1);};diag.onClick=[this]{show(2);};
   show(p.diagnostic.load()?2:0);
  }
- ~RoomEditor()override{p.talk.store(false);if(page==2)p.setDiagnostic(false);}
+ ~RoomEditor()override{p.talk.store(false);if(page==2)p.setDiagnostic(false);setLookAndFeel(nullptr);}
  void resized()override{
   const int w=getWidth();
-  main.setBounds(4,4,w/3-5,24);config.setBounds(w/3+2,4,w/3-5,24);diag.setBounds(w*2/3+2,4,w/3-5,24);
-  mixer.setBounds(0,32,w,getHeight()-32);setup.setBounds(0,32,w,getHeight()-32);diagnostics.setBounds(0,32,700,690);
+  main.setBounds(4,3,w/2-5,24);meterTab.setBounds(w/2+1,3,w/2-5,24);mainTab.setBounds(4,getHeight()-26,w/3-5,23);config.setBounds(w/3+2,getHeight()-26,w/3-5,23);diag.setBounds(w*2/3+2,getHeight()-26,w/3-5,23);
+  mixer.setBounds(0,30,w,getHeight()-58);meter.setBounds(0,30,w,getHeight()-58);setup.setBounds(0,30,w,getHeight()-58);diagnostics.setBounds(0,30,700,690);
   
  }
  void paint(Graphics& g)override{g.fillAll(Colour(52,57,63));}
