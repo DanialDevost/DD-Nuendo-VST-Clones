@@ -59,5 +59,15 @@ int main(){
  for(int o=0;o<N;++o)for(int i=0;i<N;++i)check(near(m[o][i],o<12&&o==i?.5f:0.f),"Clear solo restores full monitor");
  check((layoutMask(Stereo)&groupMask(HeightGroup))==0,"Stereo lacks height group");
  check((layoutMask(SevenOneFour)&groupMask(HeightGroup))==(roleBit(Tfl)|roleBit(Tfr)|roleBit(Trl)|roleBit(Trr)),"7.1.4 height group");
+ check(offsets[11]==108&&offsets[12]==110&&destOffsets[3]==30&&destOffsets[4]==32,"Extra cue pins");
+ check(sourceAvailable(11,SevenOneFour)&&!sourceAvailable(11,NineOneSix)&&sourceAvailable(6,NineOneSix),"Extra cue inputs cannot overlap 9.1.6 Mix 7");
+ m={};patchCueMain(m,108,Stereo,0,Auto,1.f,0,false,NormalListen);
+ for(int o=0;o<N;++o)for(int i=0;i<N;++i)check(near(m[o][i],(o==0&&i==108)||(o==1&&i==109)?1.f:0.f),"Cue 3 Main audition");
+ m={};patchCueMain(m,110,Stereo,1,Auto,1.f,roleBit(R),true,NormalListen);
+ check(near(m[12][110],0.f)&&near(m[13][111],1.f),"Cue 4 Main source solo");
+ m={};patchCueMain(m,0,SevenOneFour,0,Auto,1.f,0,false,NormalListen);
+ check(near(m[0][2],.70710678f)&&near(m[1][2],.70710678f)&&near(m[2][2],0.f),"Cue audition uses stereo program");
+ m={};patch(m,108,Stereo,30,Stereo,1.f);patch(m,110,Stereo,32,Stereo,.25f);
+ for(int o=0;o<N;++o)for(int i=0;i<N;++i)check(near(m[o][i],(o==30&&i==108)||(o==31&&i==109)?1.f:(o==32&&i==110)||(o==33&&i==111)?.25f:0.f),"Extra cue outputs independent");
  return errors?1:0;
 }
