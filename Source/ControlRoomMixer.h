@@ -84,7 +84,7 @@ class Mixer final:public Component,private Timer {
   for(int i=0;i<5;++i){state(tb[i],p.tbTo[i].load(),Colour(79,166,119));src[i].setSelectedId(p.source[i].load()+2,dontSendNotification);for(int k=11;k<13;++k)src[i].setItemEnabled(k+2,p.available(k));}
   state(dim,p.dim.load(),blue);state(ref,p.reference.load(),blue);state(talk,p.talk.load(),Colour(79,166,119));
   refreshPresets(mon);presetStep.setButtonText(String(p.presetSlot[mon].load()+1));
-  mainInfo.setText(String(cr::formatNames[p.listeningFormat()])+" > "+cr::formatNames[p.selectedPreset(mon)<0?cr::monitorFormats[mon]:p.selectedPreset(mon)],dontSendNotification);
+  mainInfo.setText(cr::formatNames[p.selectedPreset(mon)<0?cr::monitorFormats[mon]:p.selectedPreset(mon)],dontSendNotification);
   phoneInfo.setText(source<0?"Follow Main":p.sourceName(source),dontSendNotification);
   const int fmt=p.soloFormat();const unsigned avail=cr::layoutMask(fmt),mask=p.validSolo();
   state(sourceSolo,p.soloSource.load(),blue);state(outputSolo,!p.soloSource.load(),blue);
@@ -103,7 +103,7 @@ class Mixer final:public Component,private Timer {
   header(1,"Monitor Sources");for(int i=0;i<7;++i)place(mix[i],{5+(i%2)*(w-10)/2,y+i/2*25,(w-10)/2-2,23},expanded[1]);if(expanded[1])y+=103;
   for(int i=0;i<4;++i){
    const int d=i+2;header(d,"Cue "+String(i+1)+"    stereo");bool v=expanded[d];meters[d]={};
-   place(src[i+1],{5,y,w-10,24},v);place(mute[d],{5,y+29,48,24},v);place(tb[i+1],{5,y+57,48,24},v);place(level[d],{58,y+28,w-103,56},v);
+   headers[d].setBounds(49,y-26,w-52,22);place(mute[d],{3,y-26,44,22});place(src[i+1],{5,y,w-10,24},v);place(tb[i+1],{5,y+40,48,27},v);place(level[d],{58,y+28,w-103,56},v);
    if(v){meters[d]={w-41,y+28,36,55};y+=89;}
   }
   header(6,"Channels");bool v=expanded[6];speakerArea={};
@@ -154,7 +154,7 @@ class Mixer final:public Component,private Timer {
   for(int i=0;i<16;++i)button(speakers[i],cr::roleNames[i],[this,i]{p.toggleSoloRole(i,ModifierKeys::getCurrentModifiersRealtime().isCtrlDown());},true);
   const char* names[]={"L/R","Front","Surr","LFE","Height"};for(int i=0;i<5;++i)button(groups[i],names[i],[this,i]{p.toggleSoloGroup(i);},true);
   button(center,"To C",[this]{p.centerSolo();},true);button(front,"S > L/R",[this]{p.surroundFront();},true);button(all,"Clear",[this]{p.clearSolo();},true);
-  rack.addAndMakeVisible(soloInfo);soloInfo.setJustificationType(Justification::centred);addAndMakeVisible(mainInfo);addAndMakeVisible(phoneInfo);
+  rack.addAndMakeVisible(soloInfo);soloInfo.setJustificationType(Justification::centred);addAndMakeVisible(mainInfo);mainInfo.setJustificationType(Justification::centred);mainInfo.setFont(Font(FontOptions(11.f)));addAndMakeVisible(phoneInfo);
   for(int i=0;i<5;++i){auto& parent=i==0?static_cast<Component&>(*this):static_cast<Component&>(rack);parent.addAndMakeVisible(src[i]);fillSources(src[i],i);src[i].onChange=[this,i]{if(src[i].getSelectedId()){p.source[i].store(src[i].getSelectedId()-2);p.clearSolo();}};button(tb[i],"TB",[this,i]{p.tbTo[i].store(!p.tbTo[i].load());},i>0,"round");}
   for(int i=0;i<6;++i){auto& s=level[i];s.setRange(-80,0,.1);s.setValue(p.levels[i].load(),dontSendNotification);s.setSliderStyle(i<2?Slider::RotaryHorizontalVerticalDrag:Slider::LinearVertical);s.setTextBoxStyle(Slider::NoTextBox,false,0,0);s.setColour(Slider::rotarySliderFillColourId,i==0?red:Colour(76,139,81));s.setColour(Slider::thumbColourId,red);s.onValueChange=[this,i]{p.levels[i].store(float(level[i].getValue()));};(i<2?static_cast<Component&>(*this):static_cast<Component&>(rack)).addAndMakeVisible(s);button(mute[i],"Mute",[this,i]{p.muted[i].store(!p.muted[i].load());},i>=2,"round");}
   startTimerHz(25);
@@ -165,13 +165,13 @@ class Mixer final:public Component,private Timer {
   const int w=getWidth(),h=getHeight(),mainY=h-188,phoneY=mainY-139;
   scroll.setBounds(3,3,w-6,std::max(20,phoneY-6));layoutRack();
   auto row=[&](int y,bool phones){const int cell=(w-12)/6;place(phones?phoneMix:mixListen,{6,y,cell-2,25});place(phones?phoneExt:extListen,{6+cell,y,cell-2,25});for(int i=0;i<4;++i)place(phones?phoneCue[i]:mainCue[i],{6+(i+2)*cell,y,cell-2,25});};
-  row(phoneY+25,true);place(mute[1],{8,phoneY+54,45,25});place(tb[0],{8,phoneY+82,45,25});place(level[1],{w/2-40,phoneY+53,80,65});meters[1]={w-53,phoneY+54,44,65};place(src[0],{6,phoneY+119,w-12,19});place(phoneInfo,{},false);
-  row(mainY+25,false);place(dim,{8,mainY+54,42,24});place(ref,{8,mainY+80,42,24});place(mute[0],{8,mainY+106,42,24});place(level[0],{w/2-47,mainY+51,94,82});meters[0]={w-64,mainY+53,55,78};
+  row(phoneY+25,true);place(mute[1],{6,phoneY+2,45,20});place(tb[0],{8,phoneY+82,45,25});place(level[1],{w/2-40,phoneY+53,80,65});meters[1]={w-53,phoneY+54,44,65};place(src[0],{6,phoneY+119,w-12,19});place(phoneInfo,{},false);
+  row(mainY+25,false);place(dim,{8,mainY+54,42,24});place(ref,{8,mainY+80,42,24});place(mute[0],{6,mainY+2,45,20});place(level[0],{w/2-47,mainY+51,94,82});meters[0]={w-64,mainY+53,55,78};
   const int cw=(w-12)/6;for(int i=0;i<4;++i)place(quickMon[i],{6+i*cw,mainY+135,cw-2,23});place(mainInfo,{6+4*cw,mainY+135,cw-2,23});place(presetStep,{6+5*cw,mainY+135,cw-2,23});place(talk,{6,mainY+160,w-12,24});
  }
  void paint(Graphics& g)override{
   g.fillAll(bg);const int w=getWidth(),mainY=getHeight()-188,phoneY=mainY-139;
-  auto bar=[&](int y,const String& n,const String& fmt){Rectangle<float> r(5.f,float(y+2),float(w-10),20.f);g.setColour(Colour(91,98,104));g.fillRoundedRectangle(r,3);g.setColour(Colour(142,150,155));g.drawRoundedRectangle(r,3,1);g.setColour(Colours::white);g.setFont(12.f);g.drawText(n,10,y+2,w-20,20,Justification::centredLeft);g.drawText(fmt,10,y+2,w-20,20,Justification::centredRight);};
+  auto bar=[&](int y,const String& n,const String& fmt){Rectangle<float> r(5.f,float(y+2),float(w-10),20.f);g.setColour(Colour(91,98,104));g.fillRoundedRectangle(r,3);g.setColour(Colour(142,150,155));g.drawRoundedRectangle(r,3,1);g.setColour(Colours::white);g.setFont(12.f);g.drawText(n,55,y+2,w-65,20,Justification::centredLeft);g.drawText(fmt,10,y+2,w-20,20,Justification::centredRight);};
   bar(phoneY,"Phones","stereo");bar(mainY,"Main",cr::formatNames[cr::monitorFormats[p.monitor.load()]]);
   meter(g,0);meter(g,1);
  }
