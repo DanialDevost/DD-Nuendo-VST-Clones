@@ -5,6 +5,7 @@ on:
     paths:
       - 'Source/ControlRoom.cpp'
       - 'Source/ControlRoomCore.h'
+      - 'Source/ControlRoomMixer.h'
       - 'tests/control_room.cpp'
       - 'CMakeLists.txt'
       - '.github/workflows/control-room.yml'
