@@ -15,10 +15,12 @@ constexpr std::array<Layout,FormatCount> layouts{{
 }};
 constexpr const char* formatNames[]={"Mono","Stereo","5.1","7.1","5.1.2","5.1.4","7.1.2","7.1.4","9.1.6"};
 constexpr const char* roleNames[]={"L","R","C","LFE","Ls","Rs","Lrs","Rrs","Tfl","Tfr","Tml","Tmr","Trl","Trr","Lw","Rw"};
-constexpr int offsets[]={0,16,32,48,64,80,96,112,120,122,124};
+constexpr int offsets[]={0,16,32,48,64,80,96,112,120,122,124,108,110};
+constexpr int SourceCount=13, CueCount=4, DestCount=6;
+inline bool sourceAvailable(int src,int mix7Format){return src>=0&&src<SourceCount&&(src<11||layouts[std::clamp(mix7Format,0,int(FormatCount)-1)].n<=12);}
 constexpr int monitorOffsets[]={0,12,20,22};
 constexpr int monitorFormats[]={SevenOneFour,SevenOne,Stereo,Stereo};
-constexpr int destOffsets[]={24,26,28};
+constexpr int destOffsets[]={24,26,28,30,32};
 using Matrix=std::array<std::array<float,N>,N>;
 inline float gain(float db){return std::pow(10.f,std::clamp(db,-80.f,0.f)/20.f);}
 template<class M> inline void patch(M& m,int in,int inf,int out,int outf,float level){
@@ -153,4 +155,18 @@ inline void patchSolo(Matrix& m,int in,int inf,int monitor,int preset,float leve
   }
  }
 }
+ // Cue audition is stereo program before destination gain, mute and talkback.
+ // Compose the stereo fold with the existing Main routing (including solo).
+ inline void patchCueMain(Matrix& m,int in,int inf,int monitor,int preset,float level,unsigned mask,bool sourceSide,int listen){
+  if(monitor<0||monitor>3)return;
+  const int out=monitorOffsets[monitor],n=layouts[monitorFormats[monitor]].n;
+  std::array<std::array<float,16>,16> fold{};
+  patch(fold,0,inf,0,Stereo,1.f);
+  patchSolo(m,0,Stereo,monitor,preset,level,mask,sourceSide,listen);
+  const int inputs=layouts[std::clamp(inf,0,int(FormatCount)-1)].n;
+  for(int o=out;o<out+n;++o){
+   const float l=m[o][0],r=m[o][1];m[o].fill(0);
+   for(int i=0;i<inputs;++i)m[o][in+i]=l*fold[0][i]+r*fold[1][i];
+  }
+ }
 }
